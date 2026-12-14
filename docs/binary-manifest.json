@@ -1,0 +1,114 @@
+{
+  "title": "ATV Offroad Fury 2 (USA) (v2.00)",
+  "serial": "SCUS-97211",
+  "platform": "PlayStation 2",
+  "region": "USA",
+  "version": "2.00",
+  "video_mode": "NTSC",
+  "iso": {
+    "filename": "ATV Offroad Fury 2 (USA) (v2.00).iso",
+    "source_path": "/home/tulio/Downloads/ATV Offroad Fury 2 (USA) (v2.00).iso",
+    "format": "iso9660",
+    "size_bytes": 4487446528,
+    "sha256": "fb710837bbb1852f53706df6086476b507b63cc9e522777bf91446ef04cf708c",
+    "sha1": "5c17d8ac5853ee418f3a433b38e0067426f4f997",
+    "iso9660_metadata": {
+      "system_identifier": "PLAYSTATION",
+      "volume_identifier": "2",
+      "volume_set_identifier": "2",
+      "publisher_identifier": "SONY",
+      "data_preparer_identifier": "RAINBOW",
+      "application_identifier": "PLAYSTATION",
+      "logical_block_size": 2048,
+      "volume_space_size_sectors": 2191136,
+      "creation_date": "2003-10-06T13:45:33.00+09:00",
+      "directory_count": 88,
+      "file_count": 742
+    },
+    "rea_evidence_ids": [
+      "ev_446d11af5104a8223fc800612566b81644f86478b186cc66e965bdeb7ace091a",
+      "ev_35af65e792159f78c8012f680cff92a42217b598bc110e64ef7ccaef15cff183"
+    ]
+  },
+  "artifacts": {
+    "SCUS_972.11": {
+      "iso_path": "SCUS_972.11",
+      "role": "main_ee_executable",
+      "size_bytes": 3543492,
+      "sha256": "11b80faea827c5550df607d24c8c4f38a9e44cf55e3ecac9e1daeb3aca9d7c49",
+      "sha1": "c0ebddb38b18a5af239ee10d8596c03903158f83",
+      "elf": {
+        "class": "ELF32",
+        "endianness": "little",
+        "type": "ET_EXEC",
+        "machine": "EM_MIPS",
+        "flags": "0x20924000",
+        "flags_decoded": ["EF_MIPS_MACH_5900", "eabi64", "mips3"],
+        "entry_point": "0x00100008",
+        "gp": "0x00468ef0",
+        "compiler_comment": "MW MIPS C Compiler (2.4.1.01) PlayStation2"
+      },
+      "rea_evidence_ids": [
+        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d",
+        "ev_7b2d0526d930600ed883794312ef66d290897520f3924288b1b805b492c0d16b"
+      ]
+    },
+    "SYSTEM.CNF": {
+      "iso_path": "SYSTEM.CNF",
+      "role": "ps2_boot_config",
+      "size_bytes": 57,
+      "sha256": "756a7016621669c377bbadaba33758f41c9513426fd00729cc97e51d8c498710",
+      "sha1": "77c7bc31047d70885cfb5c75f5fe9db9bb5c2067",
+      "parsed": {
+        "BOOT2": "cdrom0:\\SCUS_972.11;1",
+        "VER": "2.00",
+        "VMODE": "NTSC"
+      },
+      "rea_evidence_ids": [
+        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d"
+      ]
+    },
+    "IOPRP255.IMG": {
+      "iso_path": "IOPRP255.IMG",
+      "role": "iop_replacement_image",
+      "size_bytes": 264449,
+      "sha256": "e5762f40f94405d765b99b13b735a044197aab58b91b9f08d7832aa091eef40f",
+      "sha1": "3e93b99123a5611ed8cd197437a341daa7ad140c",
+      "rea_evidence_ids": [
+        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d"
+      ]
+    }
+  },
+  "tooling_notes": {
+    "rea_tools_used": [
+      "inspect_artifact",
+      "inspect_analysis_view",
+      "open_binary",
+      "extract_artifact",
+      "inspect_with_objdump",
+      "binary_session"
+    ],
+    "unavailable_or_na_rea_tools": {
+      "inspect_binary_layout": "provider_missing (REA_PWNTOOLS_PYTHON not configured)",
+      "inspect_pe_imports": "not_applicable (target is PS2 MIPS ELF32, not Windows PE)",
+      "xrefs_and_read_bytes": "provider_missing / architecture_unsupported (REA Ghidra/Hopper/IDA/Kuna do not support PS2 MIPS R5900 in current host config; supplemented with llvm-objdump --mcpu=mips3 and readelf)"
+    }
+  },
+  "recompiler": {
+    "toolchain": "PS2Recomp",
+    "repository": "https://github.com/ran-j/PS2Recomp.git",
+    "ps2recomp_commit": "ccc1655f4fe015b1615eb1a5d63e15acf6d69561",
+    "config_path": "recomp/atv2_scus_972_11.toml",
+    "generated_output_dir": "generated/ps2recomp",
+    "compiler_flags": [
+      "-fno-strict-aliasing",
+      "-fno-fast-math",
+      "-ffp-contract=off",
+      "-frounding-math",
+      "-fno-associative-math",
+      "-fno-reciprocal-math",
+      "-mfpmath=sse",
+      "-msse4.1"
+    ]
+  }
+}

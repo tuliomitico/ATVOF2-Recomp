@@ -1,0 +1,322 @@
+{
+  "binary": "SCUS_972.11",
+  "sha256": "11b80faea827c5550df607d24c8c4f38a9e44cf55e3ecac9e1daeb3aca9d7c49",
+  "architecture": "MIPS R5900 (PS2 Emotion Engine, 32 MiB main RAM at 0x00000000..0x01FFFFFF)",
+  "gp_register": "0x00468ef0",
+  "entry_point": "0x00100008",
+  "main_function": "0x00156210",
+  "elf_program_headers": [
+    {
+      "index": 0,
+      "type": "PT_LOAD",
+      "file_offset": "0x000080",
+      "virtual_address": "0x00100000",
+      "physical_address": "0x00100000",
+      "file_size": "0x360f80",
+      "mem_size": "0x425900",
+      "flags": "RWE",
+      "alignment": "0x80"
+    },
+    {
+      "index": 1,
+      "type": "PT_LOAD",
+      "file_offset": "0x361000",
+      "virtual_address": "0x00525900",
+      "physical_address": "0x00525900",
+      "file_size": "0x0",
+      "mem_size": "0x0",
+      "flags": "RW",
+      "alignment": "0x10"
+    }
+  ],
+  "sections": [
+    {
+      "name": ".text",
+      "va_start": "0x00100000",
+      "va_end": "0x003b5630",
+      "file_offset": "0x000080",
+      "flags": "RX",
+      "evidence": [
+        "0x00100008 (entry _start)",
+        "0x00156210 (main)",
+        "0x003b5628 (last jr $ra before DMA/VU block)"
+      ]
+    },
+    {
+      "name": ".vutext_dma",
+      "va_start": "0x003b5680",
+      "va_end": "0x00404800",
+      "file_offset": "0x2b5700",
+      "flags": "R",
+      "description": "VIF/GIF DMA packets and VU microcode payloads",
+      "evidence": [
+        "0x003b5680 (DMA tag start)"
+      ]
+    },
+    {
+      "name": ".data_globals",
+      "va_start": "0x00404800",
+      "va_end": "0x00405370",
+      "file_offset": "0x304880",
+      "flags": "RW",
+      "description": "Static singleton pointers and engine tables including g_pGame",
+      "evidence": [
+        "0x00404818 (g_pGame -> 0x00486110)",
+        "0x00404858 (0x00486f00)"
+      ]
+    },
+    {
+      "name": ".rodata",
+      "va_start": "0x00405370",
+      "va_end": "0x0044bfff",
+      "file_offset": "0x3053f0",
+      "flags": "R",
+      "description": "Strings, RTTI tables, float constants, and Newlib _impure_data/_impure_ptr",
+      "evidence": [
+        "0x00405370 (\"anim\\\\\")",
+        "0x004121c8 (_impure_data)",
+        "0x004124b8 (_impure_ptr -> 0x004121c8)"
+      ]
+    },
+    {
+      "name": ".init_ctors",
+      "va_start": "0x0044c000",
+      "va_end": "0x00451fff",
+      "file_offset": "0x34c080",
+      "flags": "RX",
+      "description": "Static C++ global constructor stubs and init tables",
+      "evidence": [
+        "0x00450000 (MIPS prologue/stores)"
+      ]
+    },
+    {
+      "name": ".data_vtables_sdata",
+      "va_start": "0x00452000",
+      "va_end": "0x00460f80",
+      "file_offset": "0x352080",
+      "flags": "RW",
+      "description": "C++ virtual method tables and GP-relative small data ($gp=0x00468ef0)",
+      "evidence": [
+        "0x00452a40 (PSXCamera vtable)",
+        "0x00452be0 (PSXJoystickDevice vtable)",
+        "0x00455f40 (QuadzillaGame vtable)",
+        "0x00455fe0 (QuadzillaVehicle vtable)",
+        "0x00456660 (QuadzillaRacers vtable)",
+        "0x0045e8b0 (QuadzillaRider vtable)"
+      ]
+    },
+    {
+      "name": ".sbss_bss",
+      "va_start": "0x00460f80",
+      "va_end": "0x00525900",
+      "file_offset": null,
+      "flags": "RW",
+      "description": "Zero-initialized small BSS and BSS cleared at startup by crt0",
+      "evidence": [
+        "0x0010011c..0x00100144 (crt0 zero loop from 0x00460f80 to 0x00525900)"
+      ]
+    }
+  ],
+  "globals": {
+    "g_pGame": {
+      "address": "0x00404818",
+      "type": "QuadzillaGame*",
+      "default_instance": "0x00486110",
+      "instructions": [
+        "0x001564e0: lui $1, 0x40; lw $4, 0x4818($1)",
+        "0x00156538: lui $1, 0x40; lw $4, 0x4818($1)",
+        "0x001f7fcc: lui $1, 0x40; lw $4, 0x4818($1)"
+      ]
+    },
+    "g_GameRunning": {
+      "address": "0x00488f30",
+      "type": "uint32",
+      "instructions": [
+        "0x00156530: lui $1, 0x49; sw $2, -0x70d0($1)"
+      ]
+    },
+    "g_TimerTickCount": {
+      "address": "0x00488f38",
+      "type": "uint32",
+      "instructions": [
+        "0x001565b0: lui $1, 0x49; lw $2, -0x70c8($1); addiu $2, $2, 1 (Timer0 ISR)",
+        "0x001e5318: lui $1, 0x49; lw $17, -0x70c8($1)"
+      ]
+    },
+    "g_dtHistoryRing": {
+      "address": "0x00461c70",
+      "type": "float32[10]",
+      "instructions": [
+        "0x00105208: lui $3, 0x46; addiu $3, $3, 0x1c70",
+        "0x0010527c: lw $3, 0x1c98($1) (ring index)",
+        "0x001051ec: lw $2, 0x1ca0($1) (first-frame guard)"
+      ]
+    },
+    "rng": {
+      "impure_ptr_address": "0x004124b8",
+      "impure_data_address": "0x004121c8",
+      "rand_next_address": "0x00412270",
+      "type": "uint64",
+      "algorithm": "Newlib 64-bit LCG: next = next * 0x5851f42d4c957f2dULL + 1; return (next >> 32) & 0x7fffffff",
+      "initial_value_in_elf": "0x0000000000000001",
+      "instructions": [
+        "0x0036e788..0x0036e79c (srand: lui $2,0x41; lw $3,0x24b8($2); sd $4,0xa8($3))",
+        "0x0036e7a0..0x0036e7fc (rand: lui $5,0x5851..ori 0x7f2d; lw $16,0x24b8($2); ld $4,0xa8($16); daddiu $3,$2,1; sd $3,0xa8($16))"
+      ]
+    }
+  },
+  "input": {
+    "class": "PSXJoystickDevice",
+    "vtable": "0x00452be0",
+    "poll_function": "0x00153da0",
+    "scePadRead_address": "0x003778d0",
+    "notes": "Polls DualShock 2 via scePadRead into stack buffer, inverts active-low halfword (xori $2,$2,0xffff) into active-high 16-bit pad mask.",
+    "instructions": [
+      "0x00153e20: lw $4, 0x6b8($16) (port)",
+      "0x00153e24: lw $5, 0x6bc($16) (slot)",
+      "0x00153e28: jal 0x3778d0 (scePadRead)",
+      "0x00153e44..0x00153e5c: lbu $3,0xe2($sp); lbu $2,0xe3($sp); or $2,$3,$2; xori $2,$2,0xffff"
+    ]
+  },
+  "structs": {
+    "QuadzillaGame": {
+      "vtable": "0x00455f40",
+      "pointer_from": "*(QuadzillaGame**)0x00404818",
+      "fields": {
+        "paused": { "offset": "0x0120", "type": "uint32", "instructions": ["0x001f7fd0", "0x001e52fc"] },
+        "frame_dt": { "offset": "0x0258", "type": "float32", "instructions": ["0x0010536c: swc1 $f20, 0x258($17)"] },
+        "mode_flag_a": { "offset": "0x026c", "type": "uint32", "instructions": ["0x001f7fdc: lw $2, 0x26c($4)"] },
+        "mode_flag_b": { "offset": "0x0270", "type": "uint32", "instructions": ["0x001f7fec: lw $2, 0x270($4)"] },
+        "vtable_ptr": { "offset": "0x0284", "type": "void*", "instructions": ["0x001564e8", "0x00156540"] },
+        "settings_ptr": { "offset": "0x0298", "type": "QuadzillaSettings*", "instructions": ["0x001df310", "0x001f8004"] },
+        "active_event_ptr": { "offset": "0x029c", "type": "QuadzillaEvent*", "instructions": ["0x001dfd98", "0x001e7724", "0x001e9efc"] },
+        "ui_mgr_ptr": { "offset": "0x02e4", "type": "UIManager*", "instructions": ["0x001df614", "0x001e75b0"] }
+      }
+    },
+    "QuadzillaEvent": {
+      "pointer_from": "QuadzillaGame + 0x029c",
+      "fields": {
+        "scene_ptr": { "offset": "0x003c", "type": "QuadzillaScene*", "instructions": ["0x00214e80: lw $6, 0x3c($17)"] },
+        "racers_ptr": { "offset": "0x0040", "type": "QuadzillaRacers*", "instructions": ["0x00214e78: sw $2, 0x40($17)", "0x00214e84: lw $4, 0x40($17)"] },
+        "camera_mgr_ptr": { "offset": "0x00c0", "type": "void*", "instructions": ["0x001e7728: lw $5, 0xc0($3)", "0x001e9f00: lw $3, 0xc0($3)"] }
+      }
+    },
+    "QuadzillaRacers": {
+      "vtable": "0x00456660",
+      "pointer_from": "QuadzillaEvent + 0x0040",
+      "tick_function": "0x001f7fa0",
+      "notes": "Slot 0 in vehicles_array_ptr is player 1; slots 1..(racer_count-1) are AI opponent / enemy vehicle slots.",
+      "fields": {
+        "vehicles_array_ptr": { "offset": "0x0034", "type": "QuadzillaVehicle**", "stride_bytes": 4, "instructions": ["0x001f8020: lw $2, 0x34($18)", "0x001f8034: lw $2, 0x34($18)"] },
+        "ghosts_array_ptr": { "offset": "0x0038", "type": "QuadzillaVehicle**", "stride_bytes": 4, "instructions": ["0x001f8084: lw $2, 0x38($18)", "0x001f8098: lw $2, 0x38($18)"] },
+        "racer_count": { "offset": "0x0088", "type": "int32", "instructions": ["0x001f8050: lw $2, 0x88($18)", "0x001f80b0: lw $2, 0x88($18)"] },
+        "step_dt": { "offset": "0x00ac", "type": "float32", "instructions": ["0x001f7fa4: swc1 $f12, 0xac($4)", "0x001f8030: lwc1 $f12, 0xac($18)"] }
+      }
+    },
+    "QuadzillaVehicle": {
+      "vtable": "0x00455fe0",
+      "pointer_from": "QuadzillaRacers.vehicles_array_ptr[slot]",
+      "tick_function": "0x001e5260",
+      "update_physics_function": "0x001e74e0",
+      "fields": {
+        "racer_info_ptr": {
+          "offset": "0x0030",
+          "type": "RacerInfo*",
+          "instructions": ["0x001e52a0", "0x001e74f8", "0x001e9ed8"],
+          "subfields": {
+            "slot_index": { "offset": "0x0000", "type": "uint32", "instructions": ["0x001e9eec: lw $2, 0x0($3)"] },
+            "state_flags": { "offset": "0x0008", "type": "uint64", "instructions": ["0x001e52b4: ld $2, 0x8($3)", "0x001e74fc: ld $4, 0x8($3)"] }
+          }
+        },
+        "physics_rigid_body_ptr": {
+          "offset": "0x0150",
+          "type": "PhysicsRigidBody*",
+          "instructions": ["0x001e763c", "0x001e98bc"],
+          "subfields": {
+            "transform_ptr": {
+              "offset": "0x0264",
+              "type": "Transform*",
+              "instructions": ["0x001e7644", "0x001e98c8"],
+              "subfields": {
+                "forward_x": { "offset": "0x00e0", "type": "float32", "instructions": ["0x001e9910: lwc1 $f0, 0xe0($2)"] },
+                "forward_y": { "offset": "0x00e4", "type": "float32", "instructions": ["0x001e9920: lwc1 $f0, 0xe4($2)"] },
+                "forward_z": { "offset": "0x00e8", "type": "float32", "instructions": ["0x001e9930: lwc1 $f0, 0xe8($2)"] },
+                "world_x": { "offset": "0x00f0", "type": "float32", "instructions": ["0x001e98cc: lwc1 $f0, 0xf0($2)"] },
+                "world_y": { "offset": "0x00f4", "type": "float32", "instructions": ["0x001e98dc: lwc1 $f0, 0xf4($2)"] },
+                "world_z": { "offset": "0x00f8", "type": "float32", "instructions": ["0x001e98ec: lwc1 $f0, 0xf8($2)"] }
+              }
+            },
+            "linear_velocity_vec4": { "offset": "0x0270", "type": "float32[4]", "instructions": ["0x001e98f8: lq $2, 0x270($2)"] }
+          }
+        },
+        "cached_pos_x": { "offset": "0x0720", "type": "float32", "instructions": ["0x001e53a4", "0x001e9938"] },
+        "cached_pos_y": { "offset": "0x0724", "type": "float32", "instructions": ["0x001e994c: lwc1 $f1, 0x724($17)"] },
+        "cached_pos_z": { "offset": "0x0728", "type": "float32", "instructions": ["0x001e53a4", "0x001e9938"] },
+        "prev_pos_vec4": { "offset": "0x0730", "type": "float32[4]", "instructions": ["0x001e53a8"] },
+        "velocity_vec4": { "offset": "0x0740", "type": "float32[4]", "instructions": ["0x001e53ac"] },
+        "prev_velocity_vec4": { "offset": "0x0750", "type": "float32[4]", "instructions": ["0x001e53b0"] },
+        "wreck_state_hp_equiv": {
+          "offset": "0x07f0",
+          "type": "uint32",
+          "notes": "ATV Offroad Fury 2 has no numeric HP bar; wreck/bail state is the integrity/health-equivalent state machine.",
+          "instructions": ["0x001e7518: lw $2, 0x7f0($16)", "0x001e7618: lw $2, 0x7f0($16)"]
+        },
+        "race_state_flag": { "offset": "0x0854", "type": "uint32", "instructions": ["0x001e52f0: sw $zero, 0x854($18)"] },
+        "rider_lean_x": { "offset": "0x087c", "type": "float32", "instructions": ["0x002d8bf8: lwc1 $f0, 0x87c($3)"] },
+        "rider_lean_y": { "offset": "0x0880", "type": "float32", "instructions": ["0x002d8c18: lwc1 $f0, 0x880($3)"] },
+        "rider_ptr": { "offset": "0x0884", "type": "QuadzillaRider*", "instructions": ["0x001e7524", "0x001e7624"] },
+        "airborne_flag": { "offset": "0x0908", "type": "uint32", "instructions": ["0x001e995c: lw $2, 0x908($17)"] },
+        "speed_scalar": { "offset": "0x09e0", "type": "float32", "instructions": ["0x001e9900: lwc1 $f0, 0x9e0($17)"] }
+      }
+    },
+    "QuadzillaRider": {
+      "vtable": "0x0045e8b0",
+      "pointer_from": "QuadzillaVehicle + 0x0884",
+      "update_function": "0x002d8ba0",
+      "fields": {
+        "vehicle_ptr": { "offset": "0x0238", "type": "QuadzillaVehicle*", "instructions": ["0x002d8be4: lw $3, 0x238($16)"] },
+        "wrecker_ptr": {
+          "offset": "0x024c",
+          "type": "Wrecker2*",
+          "instructions": ["0x001e7528", "0x002d8bd4"],
+          "subfields": {
+            "ragdoll_active": { "offset": "0x00d0", "type": "uint32", "instructions": ["0x001e752c: lw $2, 0xd0($4)", "0x001e7630", "0x002d8bd8"] },
+            "wreck_timer_or_phase": { "offset": "0x00dc", "type": "uint32", "instructions": ["0x001e7538: lw $17, 0xdc($4)", "0x001e7550: sw $17, 0xdc($2)"] }
+          }
+        },
+        "anim_blend_x": { "offset": "0x03c4", "type": "float32", "instructions": ["0x002d8c10: swc1 $f0, 0x3c4($16)"] },
+        "anim_blend_y": { "offset": "0x03c8", "type": "float32", "instructions": ["0x002d8c24: swc1 $f0, 0x3c8($16)"] },
+        "secondary_anim_time": { "offset": "0x03d8", "type": "float32", "instructions": ["0x002d8c84: lwc1 $f1, 0x3d8($16)"] },
+        "stunt_anim_time": { "offset": "0x03fc", "type": "float32", "instructions": ["0x002d8c3c: lwc1 $f0, 0x3fc($16)"] },
+        "secondary_anim_id": { "offset": "0x040c", "type": "uint32", "notes": "0xff indicates none", "instructions": ["0x002d8c74: lw $2, 0x40c($16)"] },
+        "stunt_anim_id": { "offset": "0x04e4", "type": "uint32", "notes": "0xff indicates none", "instructions": ["0x002d8c28: lw $3, 0x4e4($16)", "0x002d8c70: sw $2, 0x4e4($16)"] }
+      }
+    },
+    "PSXCamera": {
+      "vtable": "0x00452a40",
+      "pointer_chain": "QuadzillaGame (+0x29c) -> QuadzillaEvent (+0xc0) -> camera_mgr (+0x2b0 + slot*4) -> QuadzillaCameraController (+0x60) -> PSXCamera*",
+      "chain_instructions": [
+        "0x001e9efc: lw $3, 0x29c($3)",
+        "0x001e9f00: lw $3, 0xc0($3)",
+        "0x001e9f08: lw $4, 0x2b0($2)",
+        "0x001f2dc8: lw $3, 0x60($20)"
+      ],
+      "tick_function": "0x0011a9b0",
+      "fields": {
+        "pos_x": { "offset": "0x0180", "type": "float32", "instructions": ["0x0011a9dc: lwc1 $f1, 0x180($4)"] },
+        "pos_y": { "offset": "0x0184", "type": "float32", "instructions": ["0x0011a9d4: lwc1 $f3, 0x184($4)"] },
+        "pos_z": { "offset": "0x0188", "type": "float32", "instructions": ["0x0011a9cc: lwc1 $f5, 0x188($4)"] },
+        "forward_vec4": { "offset": "0x0190", "type": "float32[4]", "instructions": ["0x0011aa30: addiu $5, $16, 0x190"] },
+        "prev_pos_x": { "offset": "0x01b0", "type": "float32", "instructions": ["0x0011a9e0: lwc1 $f0, 0x1b0($4)"] },
+        "prev_pos_y": { "offset": "0x01b4", "type": "float32", "instructions": ["0x0011a9d8: lwc1 $f2, 0x1b4($4)"] },
+        "prev_pos_z": { "offset": "0x01b8", "type": "float32", "instructions": ["0x0011a9d0: lwc1 $f4, 0x1b8($4)"] },
+        "delta_pos_x": { "offset": "0x01d0", "type": "float32", "instructions": ["0x0011aa0c: lwc1 $f2, 0x1d0($4)"] },
+        "delta_pos_y": { "offset": "0x01d4", "type": "float32", "instructions": ["0x0011aa10: lwc1 $f1, 0x1d4($4)"] },
+        "delta_pos_z": { "offset": "0x01d8", "type": "float32", "instructions": ["0x0011aa14: lwc1 $f0, 0x1d8($4)"] },
+        "timer_a": { "offset": "0x021c", "type": "uint32", "instructions": ["0x0011aac8: lw $2, 0x21c($16)"] },
+        "timer_b": { "offset": "0x0220", "type": "uint32", "instructions": ["0x0011aac4: sw $2, 0x220($16)"] },
+        "speed": { "offset": "0x0250", "type": "float32", "instructions": ["0x0011aa3c: swc1 $f0, 0x250($4)"] }
+      }
+    }
+  }
+}
