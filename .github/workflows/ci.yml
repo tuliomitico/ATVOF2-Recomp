@@ -1,0 +1,28 @@
+name: Deterministic Recomp Audit & Parity
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Install Python dependencies
+        run: poetry install --no-root
+      - name: Run drift-prevention audit
+        run: poetry run python scripts/check_no_drift.py
+      - name: Validate manifest and RAM map JSON
+        run: |
+          poetry run python -m json.tool docs/binary-manifest.json > /dev/null
+          poetry run python -m json.tool docs/ram-map.json > /dev/null
+      - name: Verify 300-frame oracle fixture
+        run: poetry run python tools/oracle/verify_oracle.py tools/oracle/fixtures/boot_300f.oracle.jsonl 300
+      - name: Run Python test suite
+        run: poetry run python -m unittest discover -s tests/python -p "test_*.py" -v
