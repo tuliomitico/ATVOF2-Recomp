@@ -97,6 +97,7 @@ add_executable(atv2_recomp
     game_main.cpp
     runtime/lockstep_verify.cpp
     runtime/mpeg_audio_demux.cpp
+    runtime/ps2sound_overrides.cpp
     runtime/r5900_interpreter.cpp
 )
 add_dependencies(atv2_recomp atv2_shaders)

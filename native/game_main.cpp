@@ -3,6 +3,7 @@
 #include "runtime/enhancement_hooks.hpp"
 #include "runtime/lockstep_verify.hpp"
 #include "runtime/mpeg_audio_demux.hpp"
+#include "runtime/ps2sound_overrides.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -77,6 +78,7 @@ int run_play_mode(const std::string& elf_path,
     PS2Runtime::setIoPaths(io_paths);
     runtime.replaceFunction(0x0036BD98u, atv2_play_malloc_hle);
     atv2::runtime::install_mpeg_audio_demux_overrides(runtime);
+    atv2::runtime::install_ps2sound_overrides(runtime);
 
     const PS2Runtime::IoPaths applied = PS2Runtime::getIoPaths();
     std::cout << "[play] Launching ATV Offroad Fury 2 (USA v2.00)\n"
