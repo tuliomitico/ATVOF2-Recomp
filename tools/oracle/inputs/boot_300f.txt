@@ -1,0 +1,5 @@
+# Deterministic 300-frame boot input script (start_frame end_frame libretro_joypad_bitmask)
+# Bit 3 (0x0008) = START, Bit 0 (0x0001) = B / PS2 Cross
+120 125 0x0008
+180 185 0x0001
+240 245 0x0008
