@@ -1,0 +1,51 @@
+# Local game data, BIOS, binaries, ROMs, disk images, and PS2 game executables
+generated/
+private/
+*.iso
+*.ISO
+*.elf
+*.ELF
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.chd
+*.CHD
+
+# Extracted assets and generated directories
+.Python 
+roms/
+extracted/
+assets/
+build/
+build-*/
+dist/
+target/
+third_party/
+out/
+
+# Oracle compiled binaries and runtime state (keep .oracle.jsonl fixtures!)
+tools/oracle/build/
+tools/oracle/atv2_oracle
+*.o
+
+# C Extensions
+*.so
+
+*.dll
+*.exe
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
