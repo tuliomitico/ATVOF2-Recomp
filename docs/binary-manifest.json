@@ -26,8 +26,9 @@
       "file_count": 742
     },
     "rea_evidence_ids": [
-      "ev_446d11af5104a8223fc800612566b81644f86478b186cc66e965bdeb7ace091a",
-      "ev_35af65e792159f78c8012f680cff92a42217b598bc110e64ef7ccaef15cff183"
+      "ev_6e18e93e912d3620c574605de94ccdbf9298f00936d0f63565937ed62c473888",
+      "ev_b93bad1b8e7825b975a7df3c80369b0397ceb7188d9e1dbbfea689cb0f475928",
+      "ev_fa43d42192d0f205ab5585d5cf95feae1e8b4ded2597b3d8f181e0803bd0b7c3"
     ]
   },
   "artifacts": {
@@ -49,8 +50,12 @@
         "compiler_comment": "MW MIPS C Compiler (2.4.1.01) PlayStation2"
       },
       "rea_evidence_ids": [
-        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d",
-        "ev_7b2d0526d930600ed883794312ef66d290897520f3924288b1b805b492c0d16b"
+        "ev_fa43d42192d0f205ab5585d5cf95feae1e8b4ded2597b3d8f181e0803bd0b7c3",
+        "ev_d62f0a470259f7a9db54ae69b8d296edf3308f33d3b0b74d3ce32cf6fca45b77",
+        "ev_41cea9ce05ab1cee7a70c4e7b5d3c63f72f8937e929b1c495cc919ebe9fcdad5",
+        "ev_53f0820a729778d24b5b7d3a5c1b165ec992346cee69ba7d73444b0323ebbb13",
+        "ev_c18331cc4405d6fe821cb49c604ae224468f2cd8b93a2cc4e790424b06a58e36",
+        "ev_2bede4d71d356477bd6c6e94191205d489ee494457a7774679e88c9a8844d5ab"
       ]
     },
     "SYSTEM.CNF": {
@@ -65,7 +70,7 @@
         "VMODE": "NTSC"
       },
       "rea_evidence_ids": [
-        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d"
+        "ev_fa43d42192d0f205ab5585d5cf95feae1e8b4ded2597b3d8f181e0803bd0b7c3"
       ]
     },
     "IOPRP255.IMG": {
@@ -75,23 +80,25 @@
       "sha256": "e5762f40f94405d765b99b13b735a044197aab58b91b9f08d7832aa091eef40f",
       "sha1": "3e93b99123a5611ed8cd197437a341daa7ad140c",
       "rea_evidence_ids": [
-        "ev_834a514dd56e297f22f54e28b1749b21be86a6cd2eb3ae97d4d09cd2d377650d"
+        "ev_fa43d42192d0f205ab5585d5cf95feae1e8b4ded2597b3d8f181e0803bd0b7c3"
       ]
     }
   },
   "tooling_notes": {
     "rea_tools_used": [
+      "binary_session",
+      "open_binary",
       "inspect_artifact",
       "inspect_analysis_view",
-      "open_binary",
-      "extract_artifact",
       "inspect_with_objdump",
-      "binary_session"
+      "inspect_binary_hardening",
+      "inspect_elf_dependencies",
+      "close_binary"
     ],
     "unavailable_or_na_rea_tools": {
       "inspect_binary_layout": "provider_missing (REA_PWNTOOLS_PYTHON not configured)",
       "inspect_pe_imports": "not_applicable (target is PS2 MIPS ELF32, not Windows PE)",
-      "xrefs_and_read_bytes": "provider_missing / architecture_unsupported (REA Ghidra/Hopper/IDA/Kuna do not support PS2 MIPS R5900 in current host config; supplemented with llvm-objdump --mcpu=mips3 and readelf)"
+      "xrefs_and_read_bytes": "capability_unavailable / architecture_unsupported (ghidra rejects machine-specific MIPS variant EF_MIPS_MACH_5900; hopper/ida/kuna do not admit MIPS ELF; supplemented with llvm-objdump --mcpu=mips3 and readelf)"
     }
   },
   "recompiler": {

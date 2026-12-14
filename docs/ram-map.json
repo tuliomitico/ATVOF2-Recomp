@@ -123,33 +123,33 @@
       "type": "QuadzillaGame*",
       "default_instance": "0x00486110",
       "instructions": [
-        "0x001564e0: lui $1, 0x40; lw $4, 0x4818($1)",
-        "0x00156538: lui $1, 0x40; lw $4, 0x4818($1)",
-        "0x001f7fcc: lui $1, 0x40; lw $4, 0x4818($1)"
+        "0x001564e0: lui $1, 0x40; 0x001564e4: lw $4, 0x4818($1)",
+        "0x00156538: lui $1, 0x40; 0x0015653c: lw $4, 0x4818($1)",
+        "0x001f7fb4: lui $1, 0x40; 0x001f7fcc: lw $4, 0x4818($1)"
       ]
     },
     "g_GameRunning": {
       "address": "0x00488f30",
       "type": "uint32",
       "instructions": [
-        "0x00156530: lui $1, 0x49; sw $2, -0x70d0($1)"
+        "0x00156530: lui $1, 0x49; 0x00156534: sw $2, -0x70d0($1)"
       ]
     },
     "g_TimerTickCount": {
       "address": "0x00488f38",
       "type": "uint32",
       "instructions": [
-        "0x001565b0: lui $1, 0x49; lw $2, -0x70c8($1); addiu $2, $2, 1 (Timer0 ISR)",
-        "0x001e5318: lui $1, 0x49; lw $17, -0x70c8($1)"
+        "0x001565b0: lui $1, 0x49; 0x001565b4: lw $2, -0x70c8($1); 0x001565b8: addiu $2, $2, 1; 0x001565c0: sw $2, -0x70c8($1) (Timer0 ISR)",
+        "0x001e5318: lui $1, 0x49; 0x001e531c: lw $17, -0x70c8($1)"
       ]
     },
     "g_dtHistoryRing": {
       "address": "0x00461c70",
       "type": "float32[10]",
       "instructions": [
-        "0x00105208: lui $3, 0x46; addiu $3, $3, 0x1c70",
-        "0x0010527c: lw $3, 0x1c98($1) (ring index)",
-        "0x001051ec: lw $2, 0x1ca0($1) (first-frame guard)"
+        "0x00105208: lui $3, 0x46; 0x0010520c: addiu $3, $3, 0x1c70",
+        "0x00105278: lui $1, 0x46; 0x0010527c: lw $3, 0x1c98($1) (ring index)",
+        "0x001051e8: lui $1, 0x46; 0x001051ec: lw $2, 0x1ca0($1) (first-frame guard)"
       ]
     },
     "rng": {
@@ -246,15 +246,15 @@
                 "world_z": { "offset": "0x00f8", "type": "float32", "instructions": ["0x001e98ec: lwc1 $f0, 0xf8($2)"] }
               }
             },
-            "linear_velocity_vec4": { "offset": "0x0270", "type": "float32[4]", "instructions": ["0x001e98f8: lq $2, 0x270($2)"] }
+            "linear_velocity_vec4": { "offset": "0x0270", "type": "float32[4]", "instructions": ["0x001e98f8: lq $2, 0x270($2) (0x78420270)"] }
           }
         },
-        "cached_pos_x": { "offset": "0x0720", "type": "float32", "instructions": ["0x001e53a4", "0x001e9938"] },
+        "cached_pos_x": { "offset": "0x0720", "type": "float32", "instructions": ["0x001e53a4: lq $2, 0x720($18) (0x7a420720)", "0x001e9938: lq $2, 0x720($17) (0x7a220720)"] },
         "cached_pos_y": { "offset": "0x0724", "type": "float32", "instructions": ["0x001e994c: lwc1 $f1, 0x724($17)"] },
-        "cached_pos_z": { "offset": "0x0728", "type": "float32", "instructions": ["0x001e53a4", "0x001e9938"] },
-        "prev_pos_vec4": { "offset": "0x0730", "type": "float32[4]", "instructions": ["0x001e53a8"] },
-        "velocity_vec4": { "offset": "0x0740", "type": "float32[4]", "instructions": ["0x001e53ac"] },
-        "prev_velocity_vec4": { "offset": "0x0750", "type": "float32[4]", "instructions": ["0x001e53b0"] },
+        "cached_pos_z": { "offset": "0x0728", "type": "float32", "instructions": ["0x001e53a4: lq $2, 0x720($18) (0x7a420720)", "0x001e9938: lq $2, 0x720($17) (0x7a220720)"] },
+        "prev_pos_vec4": { "offset": "0x0730", "type": "float32[4]", "instructions": ["0x001e53a8: sq $2, 0x730($18) (0x7e420730)"] },
+        "velocity_vec4": { "offset": "0x0740", "type": "float32[4]", "instructions": ["0x001e53ac: lq $2, 0x740($18) (0x7a420740)"] },
+        "prev_velocity_vec4": { "offset": "0x0750", "type": "float32[4]", "instructions": ["0x001e53b0: sq $2, 0x750($18) (0x7e420750)"] },
         "wreck_state_hp_equiv": {
           "offset": "0x07f0",
           "type": "uint32",
