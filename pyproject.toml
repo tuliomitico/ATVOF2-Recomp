@@ -9,7 +9,28 @@ dependencies = []
 package-mode = false
 
 [tool.poetry.group.dev.dependencies]
+black = ">=24.0"
+pylint = ">=3.0"
 unicorn = ">=2.0"
+
+[tool.black]
+# Google Python Style Guide (Section 3.2 & 3.4): 80-char lines, 4-space indents.
+line-length = 80
+target-version = ["py311"]
+extend-exclude = '''
+/(
+    \.venv
+  | assets
+  | build
+  | extracted
+  | generated
+  | mc0
+  | mc1
+  | private
+  | roms
+  | third_party
+)/
+'''
 
 [build-system]
 requires = ["poetry-core>=2.0"]
