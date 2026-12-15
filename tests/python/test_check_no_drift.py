@@ -25,7 +25,9 @@ class CheckNoDriftTests(unittest.TestCase):
         self.assertEqual(violations, [])
 
     def test_blocks_wall_clock(self) -> None:
-        violations = self._scan_single("scripts/timer.py", "t = time.monotonic()\n")
+        violations = self._scan_single(
+            "scripts/timer.py", "t = time.monotonic()\n"
+        )
         self.assertTrue(any("[NO_WALL_CLOCK]" in v for v in violations))
 
     def test_blocks_host_rng(self) -> None:
@@ -33,12 +35,20 @@ class CheckNoDriftTests(unittest.TestCase):
         self.assertTrue(any("[NO_HOST_RNG]" in v for v in violations))
 
     def test_blocks_float_delta_physics(self) -> None:
-        violations = self._scan_single("native/phys.cpp", "pos_x += vel_x * dt;\n")
-        self.assertTrue(any("[NO_FLOAT_DELTA_PHYSICS]" in v for v in violations))
+        violations = self._scan_single(
+            "native/phys.cpp", "pos_x += vel_x * dt;\n"
+        )
+        self.assertTrue(
+            any("[NO_FLOAT_DELTA_PHYSICS]" in v for v in violations)
+        )
 
     def test_blocks_engine_physics_solver(self) -> None:
-        violations = self._scan_single("native/world.cpp", "b2World world(gravity);\n")
-        self.assertTrue(any("[NO_ENGINE_PHYSICS_SOLVER]" in v for v in violations))
+        violations = self._scan_single(
+            "native/world.cpp", "b2World world(gravity);\n"
+        )
+        self.assertTrue(
+            any("[NO_ENGINE_PHYSICS_SOLVER]" in v for v in violations)
+        )
 
     def test_blocks_per_stage_hack(self) -> None:
         violations = self._scan_single(
@@ -52,7 +62,9 @@ class CheckNoDriftTests(unittest.TestCase):
             "tests/python/test_parity_player.py",
             "def test_x(): assert 1 == 1\n",
         )
-        self.assertTrue(any("[PARITY_REQUIRES_ORACLE_FIXTURE]" in v for v in violations))
+        self.assertTrue(
+            any("[PARITY_REQUIRES_ORACLE_FIXTURE]" in v for v in violations)
+        )
 
     def test_allows_parity_with_oracle_fixture(self) -> None:
         violations = self._scan_single(

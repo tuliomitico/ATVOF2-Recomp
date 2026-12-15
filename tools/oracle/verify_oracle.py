@@ -24,7 +24,9 @@ def verify_oracle_jsonl(path: Path, expected_frames: int = 300) -> dict:
 
     lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) != expected_frames:
-        raise AssertionError(f"Expected {expected_frames} frames, got {len(lines)}")
+        raise AssertionError(
+            f"Expected {expected_frames} frames, got {len(lines)}"
+        )
 
     ram_crcs = set()
     bss_crcs = set()
@@ -38,7 +40,9 @@ def verify_oracle_jsonl(path: Path, expected_frames: int = 300) -> dict:
         if missing:
             raise AssertionError(f"Frame {idx} missing keys: {sorted(missing)}")
         if rec["frame"] != idx:
-            raise AssertionError(f"Non-sequential frame index: expected {idx}, got {rec['frame']}")
+            raise AssertionError(
+                f"Non-sequential frame index: expected {idx}, got {rec['frame']}"
+            )
         ram_crcs.add(rec["ram_crc32"])
         bss_crcs.add(rec["data_bss_crc32"])
         if rec["elf_loaded"]:
@@ -47,9 +51,13 @@ def verify_oracle_jsonl(path: Path, expected_frames: int = 300) -> dict:
         game_ptrs.add(rec["game"]["ptr"])
 
     if len(ram_crcs) <= 1:
-        raise AssertionError("ram_crc32 never changed across 300 frames (emulation did not advance)")
+        raise AssertionError(
+            "ram_crc32 never changed across 300 frames (emulation did not advance)"
+        )
     if not elf_loaded_frames:
-        raise AssertionError("SCUS_972.11 ELF entry instruction was never loaded in EE RAM")
+        raise AssertionError(
+            "SCUS_972.11 ELF entry instruction was never loaded in EE RAM"
+        )
 
     return {
         "frames": len(lines),
@@ -64,7 +72,10 @@ def verify_oracle_jsonl(path: Path, expected_frames: int = 300) -> dict:
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("Usage: verify_oracle.py <path.oracle.jsonl> [expected_frames]", file=sys.stderr)
+        print(
+            "Usage: verify_oracle.py <path.oracle.jsonl> [expected_frames]",
+            file=sys.stderr,
+        )
         return 2
     path = Path(sys.argv[1])
     expected = int(sys.argv[2]) if len(sys.argv) > 2 else 300

@@ -10,7 +10,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_PATH = REPO_ROOT / "tools" / "oracle" / "fixtures" / "boot_300f.oracle.jsonl"
+FIXTURE_PATH = (
+    REPO_ROOT / "tools" / "oracle" / "fixtures" / "boot_300f.oracle.jsonl"
+)
 MANIFEST_PATH = REPO_ROOT / "docs" / "binary-manifest.json"
 RAM_MAP_PATH = REPO_ROOT / "docs" / "ram-map.json"
 TOML_PATH = REPO_ROOT / "recomp" / "atv2_scus_972_11.toml"
@@ -19,7 +21,9 @@ POST_LIFT = REPO_ROOT / "scripts" / "post_lift.py"
 
 class TestParityBoot(unittest.TestCase):
     def test_boot_oracle_fixture_invariants(self) -> None:
-        self.assertTrue(FIXTURE_PATH.is_file(), f"Missing fixture: {FIXTURE_PATH}")
+        self.assertTrue(
+            FIXTURE_PATH.is_file(), f"Missing fixture: {FIXTURE_PATH}"
+        )
         rows = [
             json.loads(line)
             for line in FIXTURE_PATH.read_text(encoding="utf-8").splitlines()
@@ -43,14 +47,23 @@ class TestParityBoot(unittest.TestCase):
         self.assertTrue(TOML_PATH.is_file())
         toml_text = TOML_PATH.read_text(encoding="utf-8")
         self.assertIn("skip = [", toml_text)
-        self.assertNotIn("0x0036E7A0", toml_text.split("skip = [")[0].split("stubs = [")[-1])
+        self.assertNotIn(
+            "0x0036E7A0", toml_text.split("skip = [")[0].split("stubs = [")[-1]
+        )
 
     def test_post_lift_idempotent_when_generated_present(self) -> None:
         gen_dir = REPO_ROOT / "generated" / "ps2recomp"
         if not gen_dir.is_dir():
-            self.skipTest("generated/ps2recomp not present in clean CI checkout")
+            self.skipTest(
+                "generated/ps2recomp not present in clean CI checkout"
+            )
         proc = subprocess.run(
-            [sys.executable, str(POST_LIFT), str(gen_dir), "--check-idempotent"],
+            [
+                sys.executable,
+                str(POST_LIFT),
+                str(gen_dir),
+                "--check-idempotent",
+            ],
             capture_output=True,
             text=True,
             check=False,

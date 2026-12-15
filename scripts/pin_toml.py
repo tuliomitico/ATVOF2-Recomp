@@ -18,7 +18,9 @@ def main() -> int:
     non_code_ranges = []
     for sec in ram_map["sections"]:
         if sec["name"] in (".vutext_dma", ".data_globals", ".rodata"):
-            non_code_ranges.append((int(sec["va_start"], 16), int(sec["va_end"], 16)))
+            non_code_ranges.append(
+                (int(sec["va_start"], 16), int(sec["va_end"], 16))
+            )
 
     hdr_text = FUNC_HDR.read_text(encoding="utf-8")
     skip_names: list[str] = []
@@ -31,7 +33,9 @@ def main() -> int:
     # Keep guest PRNG symbols (0x0036E7A0 / 0x0036E788) as literal lifted MIPS code so _rand_next (0x00412270) is updated in RDRAM
     toml_text = toml_text.replace('  "rand@0x0036E7A0",\n', "")
     toml_text = toml_text.replace('  "srand@0x0036E788",\n', "")
-    skip_block = "skip = [\n" + "".join(f'  "{name}",\n' for name in skip_names) + "]\n"
+    skip_block = (
+        "skip = [\n" + "".join(f'  "{name}",\n' for name in skip_names) + "]\n"
+    )
 
     # Remove any existing skip = [...] line or block and insert pinned skip block under [general]
     toml_text = re.sub(r"(?ms)^skip\s*=\s*\[.*?\]\s*\n?", "", toml_text)
@@ -41,7 +45,9 @@ def main() -> int:
         1,
     )
     TOML_PATH.write_text(toml_text, encoding="utf-8")
-    print(f"Pinned {len(skip_names)} non-code .vutext_dma/.rodata entries into skip list in {TOML_PATH}")
+    print(
+        f"Pinned {len(skip_names)} non-code .vutext_dma/.rodata entries into skip list in {TOML_PATH}"
+    )
     return 0
 
 

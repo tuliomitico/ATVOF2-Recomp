@@ -136,7 +136,9 @@ def scan_repo(root: Path) -> list[str]:
         for lineno, line in enumerate(text.splitlines(), start=1):
             for rule, desc, pattern in RULE_PATTERNS:
                 if pattern.search(line):
-                    violations.append(f"{rel.as_posix()}:{lineno}: [{rule}] {desc}")
+                    violations.append(
+                        f"{rel.as_posix()}:{lineno}: [{rule}] {desc}"
+                    )
 
         if "parity" in rel.name.lower() and ".oracle.jsonl" not in text:
             violations.append(

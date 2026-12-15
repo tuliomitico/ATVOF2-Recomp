@@ -27,7 +27,9 @@ def parse_pt_load(elf_bytes: bytes) -> tuple[int, int, int]:
     phoff = struct.unpack_from("<I", elf_bytes, 28)[0]
     phentsize, phnum = struct.unpack_from("<HH", elf_bytes, 42)
     for i in range(phnum):
-        pt, off, va, _pa, fsz, _msz, _fl, _al = struct.unpack_from("<8I", elf_bytes, phoff + i * phentsize)
+        pt, off, va, _pa, fsz, _msz, _fl, _al = struct.unpack_from(
+            "<8I", elf_bytes, phoff + i * phentsize
+        )
         if pt == 1 and fsz > 0:
             return va, off, fsz
     raise RuntimeError("PT_LOAD segment not found in SCUS_972.11")
@@ -46,7 +48,9 @@ def main() -> int:
     jump_targets: set[int] = set()
     jt_pos = toml_text.find("[[jump_tables")
     if jt_pos >= 0:
-        for m in re.finditer(r'target\s*=\s*"0x([0-9a-fA-F]+)"', toml_text[jt_pos:]):
+        for m in re.finditer(
+            r'target\s*=\s*"0x([0-9a-fA-F]+)"', toml_text[jt_pos:]
+        ):
             jump_targets.add(int(m.group(1), 16))
 
     # Preserve existing lifted function starts in .text and all stub entry points.
@@ -74,7 +78,7 @@ def main() -> int:
         if target in text_starts or target in jump_targets:
             continue
         w0 = read_u32(elf_bytes, base_va, base_off, target)
-        is_prologue = ((w0 >> 16) == 0x27BD and (w0 & 0x8000) != 0)
+        is_prologue = (w0 >> 16) == 0x27BD and (w0 & 0x8000) != 0
         prev_words = [
             read_u32(elf_bytes, base_va, base_off, target - k * 4)
             for k in range(2, 6)
@@ -83,7 +87,10 @@ def main() -> int:
         after_ret = 0x03E00008 in prev_words
         after_tail_jump = any(
             (read_u32(elf_bytes, base_va, base_off, target - k * 4) >> 26) == 2
-            and all(read_u32(elf_bytes, base_va, base_off, target - m * 4) == 0 for m in range(1, k - 1))
+            and all(
+                read_u32(elf_bytes, base_va, base_off, target - m * 4) == 0
+                for m in range(1, k - 1)
+            )
             for k in range(2, 6)
             if target - k * 4 >= base_va
         )
@@ -95,9 +102,16 @@ def main() -> int:
     # methods, e.g. callbacks stored into objects by sub_002DF430 (0x2DF120 / 0x2DF1F0).
     def follows_block_end(target: int) -> bool:
         k = 1
-        while k < 6 and target - k * 4 >= TEXT_START and read_u32(elf_bytes, base_va, base_off, target - k * 4) == 0:
+        while (
+            k < 6
+            and target - k * 4 >= TEXT_START
+            and read_u32(elf_bytes, base_va, base_off, target - k * 4) == 0
+        ):
             k += 1
-        for j in (k, k + 1):  # jr/j itself (NOP delay slot skipped) or jr/j before a non-NOP delay slot
+        for j in (
+            k,
+            k + 1,
+        ):  # jr/j itself (NOP delay slot skipped) or jr/j before a non-NOP delay slot
             if target - j * 4 < TEXT_START:
                 continue
             p = read_u32(elf_bytes, base_va, base_off, target - j * 4)
@@ -117,7 +131,9 @@ def main() -> int:
             w2 = read_u32(elf_bytes, base_va, base_off, va + k * 4)
             op2 = w2 >> 26
             if op2 == 0x09 and ((w2 >> 21) & 31) == rt:  # addiu rX, rX, lo
-                target = ((w & 0xFFFF) << 16) + ((w2 & 0xFFFF) ^ 0x8000) - 0x8000
+                target = (
+                    ((w & 0xFFFF) << 16) + ((w2 & 0xFFFF) ^ 0x8000) - 0x8000
+                )
                 if (
                     TEXT_START <= target < TEXT_END
                     and (target & 3) == 0
@@ -125,16 +141,36 @@ def main() -> int:
                     and target not in jump_targets
                 ):
                     w0 = read_u32(elf_bytes, base_va, base_off, target)
-                    if ((w0 >> 16) == 0x27BD and (w0 & 0x8000) != 0) or follows_block_end(target):
+                    if (
+                        (w0 >> 16) == 0x27BD and (w0 & 0x8000) != 0
+                    ) or follows_block_end(target):
                         text_starts.add(target)
                         code_ptr_added += 1
                 break
             # Stop when rX is overwritten before being consumed.
             if op2 == 0 and ((w2 >> 11) & 31) == rt:
                 break
-            if op2 in (0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x37) and (
-                (w2 >> 16) & 31
-            ) == rt:
+            if (
+                op2
+                in (
+                    0x08,
+                    0x09,
+                    0x0A,
+                    0x0B,
+                    0x0C,
+                    0x0D,
+                    0x0E,
+                    0x0F,
+                    0x20,
+                    0x21,
+                    0x23,
+                    0x24,
+                    0x25,
+                    0x27,
+                    0x37,
+                )
+                and ((w2 >> 16) & 31) == rt
+            ):
                 break
 
     # Discover all EE kernel syscall stubs (addiu $v1, $zero, imm; syscall; jr $ra)
@@ -160,9 +196,15 @@ def main() -> int:
             ctor_starts.add(va)
 
     # Ensure every JAL target and every cross-function J tail-call target is a function start.
-    def owner_start(addr: int, sorted_starts: list[int], end_limit: int) -> int | None:
+    def owner_start(
+        addr: int, sorted_starts: list[int], end_limit: int
+    ) -> int | None:
         idx = bisect.bisect_right(sorted_starts, addr) - 1
-        if idx >= 0 and sorted_starts[idx] <= addr < (sorted_starts[idx + 1] if idx + 1 < len(sorted_starts) else end_limit):
+        if idx >= 0 and sorted_starts[idx] <= addr < (
+            sorted_starts[idx + 1]
+            if idx + 1 < len(sorted_starts)
+            else end_limit
+        ):
             return sorted_starts[idx]
         return None
 
@@ -171,7 +213,10 @@ def main() -> int:
         s_text = sorted(text_starts)
         s_ctors = sorted(ctor_starts)
         added_round = 0
-        for lo, hi in ((TEXT_START, TEXT_END), (CTORS_CODE_START, CTORS_CODE_END)):
+        for lo, hi in (
+            (TEXT_START, TEXT_END),
+            (CTORS_CODE_START, CTORS_CODE_END),
+        ):
             for va in range(lo, hi, 4):
                 w = read_u32(elf_bytes, base_va, base_off, va)
                 op = w >> 26
@@ -183,7 +228,11 @@ def main() -> int:
                 if TEXT_START <= tgt < TEXT_END:
                     tgt_set, tgt_list, tgt_end = text_starts, s_text, TEXT_END
                 elif CTORS_CODE_START <= tgt < CTORS_CODE_END:
-                    tgt_set, tgt_list, tgt_end = ctor_starts, s_ctors, CTORS_CODE_END
+                    tgt_set, tgt_list, tgt_end = (
+                        ctor_starts,
+                        s_ctors,
+                        CTORS_CODE_END,
+                    )
                 else:
                     continue
                 if tgt in tgt_set:
@@ -192,8 +241,14 @@ def main() -> int:
                     tgt_set.add(tgt)
                     added_round += 1
                 else:  # J (add only if cross-function tail jump)
-                    src_list, src_end = (s_text, TEXT_END) if va < TEXT_END else (s_ctors, CTORS_CODE_END)
-                    if owner_start(va, src_list, src_end) != owner_start(tgt, tgt_list, tgt_end):
+                    src_list, src_end = (
+                        (s_text, TEXT_END)
+                        if va < TEXT_END
+                        else (s_ctors, CTORS_CODE_END)
+                    )
+                    if owner_start(va, src_list, src_end) != owner_start(
+                        tgt, tgt_list, tgt_end
+                    ):
                         tgt_set.add(tgt)
                         added_round += 1
         j_jal_added += added_round
@@ -208,7 +263,9 @@ def main() -> int:
         end = sorted_text[i + 1] if i + 1 < len(sorted_text) else TEXT_END
         rows.append(f"sub_{start:08X},0x{start:08x},0x{end:08x},{end - start}")
     for i, start in enumerate(sorted_ctors):
-        end = sorted_ctors[i + 1] if i + 1 < len(sorted_ctors) else CTORS_CODE_END
+        end = (
+            sorted_ctors[i + 1] if i + 1 < len(sorted_ctors) else CTORS_CODE_END
+        )
         rows.append(f"sub_{start:08X},0x{start:08x},0x{end:08x},{end - start}")
 
     OUT_CSV.write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -221,7 +278,9 @@ def main() -> int:
         count=1,
     )
     if n_subs != 1:
-        raise RuntimeError("Could not update ghidra_output in recomp/atv2_scus_972_11.toml")
+        raise RuntimeError(
+            "Could not update ghidra_output in recomp/atv2_scus_972_11.toml"
+        )
     TOML_PATH.write_text(updated_toml, encoding="utf-8")
 
     print(

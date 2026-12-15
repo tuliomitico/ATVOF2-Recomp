@@ -97,9 +97,13 @@ def main() -> int:
         if before != after:
             print("post_lift.py is NOT idempotent!", file=sys.stderr)
             return 1
-        print(f"post_lift.py idempotency OK ({len(after)} hooked files verified)")
+        print(
+            f"post_lift.py idempotency OK ({len(after)} hooked files verified)"
+        )
     else:
-        print(f"post_lift.py applied {len(HOOK_SPECS)} hooks in {args.generated_dir}")
+        print(
+            f"post_lift.py applied {len(HOOK_SPECS)} hooks in {args.generated_dir}"
+        )
     return 0
 
 
