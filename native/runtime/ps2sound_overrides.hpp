@@ -23,10 +23,13 @@ namespace atv2::runtime {
 void install_ps2sound_overrides(PS2Runtime& runtime);
 
 // Exposed for deterministic unit/smoke testing.
-bool build_iop_virtual_iso_lbn_map(const std::filesystem::path& cd_root,
-                                   std::unordered_map<std::string, uint32_t>& out_rel_to_lbn);
-bool build_iso9660_lbn_map(const std::filesystem::path& iso_path,
-                           std::unordered_map<std::string, uint32_t>& out_rel_to_lbn);
-uint32_t patch_ps2sound_wait_event_in_ram(uint8_t* iop_ram, size_t iop_ram_size, uint32_t* out_base = nullptr);
+bool build_iop_virtual_iso_lbn_map(
+    const std::filesystem::path& cd_root,
+    std::unordered_map<std::string, uint32_t>& out_rel_to_lbn);
+bool build_iso9660_lbn_map(
+    const std::filesystem::path& iso_path,
+    std::unordered_map<std::string, uint32_t>& out_rel_to_lbn);
+uint32_t patch_ps2sound_wait_event_in_ram(uint8_t* iop_ram, size_t iop_ram_size,
+                                          uint32_t* out_base = nullptr);
 
 }  // namespace atv2::runtime

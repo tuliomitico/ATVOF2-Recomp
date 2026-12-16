@@ -6,14 +6,14 @@
 namespace atv2::isa {
 
 struct AluResult64 {
-    uint64_t value;
-    bool overflow;
+  uint64_t value;
+  bool overflow;
 };
 
 struct MulDivResult {
-    uint64_t hi;
-    uint64_t lo;
-    bool valid;
+  uint64_t hi;
+  uint64_t lo;
+  bool valid;
 };
 
 // 32-bit arithmetic (MIPS sign-extends 32-bit results to 64 bits)
