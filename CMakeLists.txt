@@ -23,6 +23,11 @@ set_tests_properties(native_subsystems PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 
+add_test(NAME native_vu1_conformance COMMAND $<TARGET_FILE:atv2_vu1_tests>)
+set_tests_properties(native_vu1_conformance PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
+
 if(ATV2_PYTHON)
     add_test(NAME python_native_contracts
         COMMAND "${ATV2_PYTHON}" -m unittest discover -s "${CMAKE_SOURCE_DIR}/tests/python" -v)

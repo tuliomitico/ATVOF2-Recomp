@@ -95,11 +95,15 @@ target_precompile_headers(atv2_generated PRIVATE
 # Main headless lockstep + runtime executable
 add_executable(atv2_recomp
     game_main.cpp
+    runtime/gs_menu_opt.cpp
     runtime/lockstep_verify.cpp
     runtime/mpeg_audio_demux.cpp
     runtime/ps2sound_overrides.cpp
     runtime/r5900_interpreter.cpp
+    runtime/vu1_fast.cpp
+    runtime/vu1_jit.cpp
 )
+set_source_files_properties(runtime/vu1_fast.cpp runtime/vu1_jit.cpp runtime/gs_menu_opt.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 add_dependencies(atv2_recomp atv2_shaders)
 target_include_directories(atv2_recomp PRIVATE ${ATV2_COMMON_INCLUDES} ${FFMPEG_INCLUDE_DIRS})
 target_compile_options(atv2_recomp PRIVATE -O2 ${ATV2_STRICT_FLAGS})
@@ -136,4 +140,26 @@ target_link_libraries(atv2_subsystem_tests PRIVATE
     atv2_subsystems
     Vulkan::Vulkan
     Threads::Threads
+)
+
+# Deterministic VU1 interpreter + JIT conformance test fixture
+add_executable(atv2_vu1_tests
+    vu1_fixture.cpp
+    runtime/vu1_fast.cpp
+    runtime/vu1_jit.cpp
+)
+target_include_directories(atv2_vu1_tests PRIVATE ${ATV2_COMMON_INCLUDES})
+target_compile_options(atv2_vu1_tests PRIVATE -O2 ${ATV2_STRICT_FLAGS})
+target_link_libraries(atv2_vu1_tests PRIVATE
+    "${ATV2_PS2RECOMP_BUILD}/ps2xRuntime/libps2_runtime.a"
+    "${ATV2_PS2RECOMP_BUILD}/ps2xIOP/libps2_iop.a"
+    "${ATV2_PS2RECOMP_BUILD}/_deps/raylib-build/raylib/libraylib.a"
+    ${FFMPEG_LIBRARIES}
+    OpenGL
+    GLX
+    GLU
+    rt
+    dl
+    Threads::Threads
+    m
 )
