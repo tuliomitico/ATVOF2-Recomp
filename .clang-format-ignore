@@ -1,0 +1,21 @@
+# Generated, third-party, build, and disc extraction directories
+.venv/**
+assets/**
+build/**
+build-*/**
+extracted/**
+generated/**
+mc0/**
+mc1/**
+private/**
+roms/**
+third_party/**
+tools/oracle/build/**
+
+# External/minimal headers, non-C++ shaders, and Python files
+tools/oracle/libretro_minimal.h
+native/gpu/shaders/**
+*.py
+**/*.py
+*.pyi
+**/*.pyi

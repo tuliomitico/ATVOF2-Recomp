@@ -1,0 +1,12 @@
+# ClangFormat configuration aligned with the Google C++ Style Guide
+# (https://google.github.io/styleguide/cppguide.html): 80-char lines,
+# 2-space indentation, left-aligned pointers/references, C++20 syntax.
+---
+BasedOnStyle: Google
+---
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+---
+Language: Json
+DisableFormat: true
