@@ -1,6 +1,7 @@
 # Local game data, BIOS, binaries, ROMs, disk images, and PS2 game executables
 generated/
 private/
+iso/
 *.iso
 *.ISO
 *.elf
@@ -16,7 +17,6 @@ private/
 .Python 
 roms/
 extracted/
-assets/
 build/
 build-*/
 dist/

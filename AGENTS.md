@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file guides every AI coding agent (Claude Code, Codex, OpenCode and others) working in this repository. `GEMINI.md` only points here.
+This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravity and others) working in this repository. `GEMINI.md` only points here.
 
 ## Target Binary Invariants
 
@@ -90,11 +90,14 @@ cmake --build build
 ## Architecture & Runtime Gotchas
 
 - **Two runtime layers share `atv2_generated`**:
+
   - `--play` (`native/game_main.cpp:run_play_mode()`): uses `third_party/PS2Recomp`'s `PS2Runtime` + `ps2xIOP` + `raylib`, layered with ATV2 runtime overrides installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.
-- **Prefer `native/runtime/` overrides over editing `third_party/PS2Recomp`**: `third_party/` is gitignored and holds local engine patches. Hook behavior non-invasively in `native/game_main.cpp` via `runtime.replaceFunction()`, `PS2Memory::setVu1MscalCallback()`/`setVu1MscntCallback()`, or `runtime.gs().setRasterBackend()` (see `mpeg_audio_demux.cpp`, `ps2sound_overrides.cpp`, `vu1_fast.cpp`/`vu1_jit.cpp`, `gs_menu_opt.cpp`).
+
 - **`PS2X_GS_ASYNC` override quirk**: `native/runtime/gs_menu_opt.cpp` reads `PS2X_GS_ASYNC` (`0` = sync, default async) to configure `FastAsyncGSBackend`, then forces `setenv("PS2X_GS_ASYNC", "0", 1)` so `PS2Runtime::run()` does not overwrite the custom raster backend.
+
 - **Build quirks (`native/CMakeLists.txt`)**:
+
   - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O1`; `atv2_recomp` links `-flto=auto` and lists `atv2_generated` twice around `libps2_runtime.a`/`libps2_iop.a`/`libraylib.a` to satisfy static circular symbol resolution.
   - `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_menu_opt.cpp` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
   - Keep `ATV2_STRICT_FLAGS` (`-fno-strict-aliasing -fno-fast-math -ffp-contract=off -frounding-math -fno-associative-math -fno-reciprocal-math -mfpmath=sse -msse4.1`) on all native targets to match R5900 FP semantics.
@@ -133,7 +136,7 @@ cmake --build build
 
 ## Formatting
 
-- Use the language default formatter (`black`, C++ formatter that idk). Don't discuss style beyond that.
+- Use the language default formatter (`black`, `clang-format`). Don't discuss style beyond that.
 
 ## Logging
 
@@ -142,6 +145,7 @@ cmake --build build
 
 ## Workflow
 
+- Speak Brazilian Portuguese with the owner, in plain lay language. Keep all repository docs, reports, prompts and code comments in en-US.
 - Ask the owner only for decisions and gameplay tests, not code review.
 
 ## Further References

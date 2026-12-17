@@ -1,26 +1,42 @@
 # ATV Offroad Fury 2 Recomp
 
 A native C++20 static recompilation of the PlayStation 2 game **ATV Offroad
-Fury 2 (USA, v2.00)** (`SCUS-97211`).
+Fury 2 (USA, v2.00)** (`SCUS-97211`).The game's own code is translated ahead of time into C++ and compiled to native machine code; the PS2 hardware it talks to is reproduced in software, and graphics run on **Vulkan**. Nothing generates code while the game runs.
 
-Instead of emulating the MIPS R5900 Emotion Engine CPU at runtime, this project
-lifts the original `SCUS_972.11` ELF executable into native C++ using
-`PS2Recomp` and pairs the generated code with high-level emulation (HLE)
-subsystems, Vulkan rendering, SPU2 audio, and deterministic verification tools.
+
+
+> [!IMPORTANT]
+> **You need your own original copy of the game.** ATVOF2-Recomp does not include or distribute ATV Offroad Fury 2. We only
+> distribute the natively recompiled system that runs the game. To play, make a disc image of your own
+> **ATV Offroad Fury 2 (USA, v2.00, SCUS-97211)** disc as a plain `.iso`.
+
+
+
+## Current Progress & Parity Status
+
+### Implemented & Verified
+
+- **Boot & Static Recompilation (`SCUS-97211`)**: All `8,934` EE functions statically lifted via `PS2Recomp` with automated vtable `J`-thunk and `lui`/`addiu` code-pointer recovery (`scripts/generate_func_map.py`), pinned `sceCdDiskReady@0x00376408` stub, lifted `rand`/`srand` (`_rand_next` at `0x00412270`), `INTC_GS` VSync & W1C `GS_CSR` IRQ clearing, `INTC_VIF1` + `VIF1_FBRST.STC` 3-slot VRAM texture streaming stall/resume, `SetupThread(stack=-1)` main/async stack separation, R5900 `CVT.W.S` saturation, `dispatchGuestBranch` unwind epoch tracking across recursive yields, and non-resident `USBD.IRX` thread cleanup so `KEYBD.IRX` initializes cleanly.
+- **Intro FMVs & Movie Playback (`RAINBOW.PSS`, `INTRO.PSS`, `ATTRACT*.PSS`)**: Direct `sceMpegDemuxPssRing` PCM callback dispatch (`native/runtime/mpeg_audio_demux.cpp`) fixing `0xC000`-byte EE audio ring buffer byte-shift white noise and `EeDispatcherTransfer` exception stalls, `sceMpegIsEnd`/`sceMpegReset` EOF signaling for clean transitions (`RAINBOW.PSS` → Safety Alert → `INTRO.PSS`), and `TEST_1`/`TEST_2` `ZTE=0` normalization (`0x1001` → `0x31001`) fixing the black-screen video bug on `640×448` MPEG sprite draws.
+- **Menu Audio & `PS2SOUND.IRX` SFX/Streams (`UI.AUD`, `AUDIO.RES`)**: Native SIF RPC overrides (`native/runtime/ps2sound_overrides.cpp`) translating EE pseudo-LBNs to IOP ISO9660/virtual-ISO LSNs across Normal (`LoadSoundCD`) and double-buffered Batch (`LoadStreamCD`, `PlaySound`) commands, plus runtime IOP RAM patching of all 13 `WaitEventFlag(gEventFlag, 0, 0, &res)` sites to return `KE_EVF_ILPAT` (`-423`) and unblock `SoundEntry`/`StreamEntry` SPU2 playback.
+- **60 FPS Menu Shell & VU1/GS Acceleration**: Cycle- and bit-exact `FastVU1Interpreter` + SSE4.1 `VU1BlockJit` (`native/runtime/vu1_fast.cpp`, `native/runtime/vu1_jit.cpp`) with direct block tail-chaining and active-XGKICK batching, paired with `FastAsyncGSBackend` (`native/runtime/gs_menu_opt.cpp`) adding lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking, degenerate/offscreen primitive culling, scanline-hoisted `PSMCT32`/`PSMT8`/`PSMT4` uploads, and reference `PS2Recomp` GS/VIF1 fast-path patches (`recomp/patches/`) — raising Main Menu, Single Player, Race Prep, and ATV & Rider Select from `4.2–4.8 FPS` to `59.6–60.0 FPS` (`0` audio underruns, `0` black frames).
+- **Deterministic Verification & Parity Tooling**: Headless lockstep execution (`atv2_recomp --verify`), `boot_300f.oracle.jsonl` 300-frame libretro oracle parity, Unicorn R5900 ISA conformance fuzzer (`tools/isa_fuzzer/fuzzer.py`), 7-test bit-exact `atv2_vu1_tests` (`native_vu1_conformance`), `atv2_subsystem_tests`, and static drift-prevention audit (`scripts/check_no_drift.py`).
+
+
 
 ## Target binary overview
 
-| Property | Value |
-| --- | --- |
-| Title | ATV Offroad Fury 2 (USA) (v2.00) |
-| Serial and video mode | `SCUS-97211` (`NTSC`) |
-| Architecture | MIPS R5900 (`ELF32`, little-endian, `EF_MIPS_MACH_5900`, `eabi64`, `mips3`) |
-| Original compiler | `MW MIPS C Compiler (2.4.1.01) PlayStation2` |
-| Main EE RAM | 32 MiB (`0x00000000` to `0x01FFFFFF`) |
-| Entry point (`_start`) | `0x00100008` |
-| `main` function | `0x00156210` |
-| Global pointer (`$gp`) | `0x00468ef0` |
-| Boot config (`SYSTEM.CNF`) | `BOOT2 = cdrom0:\SCUS_972.11;1`, `VER = 2.00`, `VMODE = NTSC` |
+| Property                   | Value                                                                       |
+| -------------------------- | --------------------------------------------------------------------------- |
+| Title                      | ATV Offroad Fury 2 (USA) (v2.00)                                            |
+| Serial and video mode      | `SCUS-97211` (`NTSC`)                                                       |
+| Architecture               | MIPS R5900 (`ELF32`, little-endian, `EF_MIPS_MACH_5900`, `eabi64`, `mips3`) |
+| Original compiler          | `MW MIPS C Compiler (2.4.1.01) PlayStation2`                                |
+| Main EE RAM                | 32 MiB (`0x00000000` to `0x01FFFFFF`)                                       |
+| Entry point (`_start`)     | `0x00100008`                                                                |
+| `main` function            | `0x00156210`                                                                |
+| Global pointer (`$gp`)     | `0x00468ef0`                                                                |
+| Boot config (`SYSTEM.CNF`) | `BOOT2 = cdrom0:\SCUS_972.11;1`, `VER = 2.00`, `VMODE = NTSC`               |
 
 ## Documentation
 
