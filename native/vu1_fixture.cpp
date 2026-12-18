@@ -507,6 +507,50 @@ ParityResult test_xgkick_transition() {
   return run_parity("test_xgkick_transition", p, false, true);
 }
 
+// Test 7: JR and JALR read current vi[is] even when modified in the immediately
+// preceding cycle (ATV2 rigid Soultree microcode uses IADDIU vi4; JR vi4).
+ParityResult test_jr_jalr_immediate_vi_write() {
+  VuProgram p;
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 14u));  // 0: stale trap target
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 4u));   // 1: new JR target
+  p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));    // 2: JR vi4 -> 4
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, 11u));  // 3: delay slot
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 22u));  // 4: JR landing
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 10u));  // 5: new JALR target
+  p.emit(kUpperNop, enc_lower_hi(0x25, 0, 4, 4, 0));    // 6: JALR vi4, vi4
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 3, 0, 33u));  // 7: delay slot
+  p.emit_end();                                         // 8..9: return & halt
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 5, 0, 55u));  // 10: JALR landing
+  p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));    // 11: JR vi4 -> 8
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 6, 0, 66u));  // 12: delay slot
+  p.emit(kUpperNop, kLowerNop);                         // 13: padding
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 7, 0, 99u));  // 14: stale-VI trap
+  p.emit_end();                                         // 15..16: trap halt
+
+  const ParityResult parity =
+      run_parity("test_jr_jalr_immediate_vi_write", p, false, true);
+  if (!parity.ok) return parity;
+
+  std::array<uint8_t, kCodeSize> code = p.code;
+  std::array<uint8_t, kDataSize> data = p.data;
+  GS gs;
+  atv2::runtime::FastVU1Interpreter fast_vu;
+  fast_vu.execute(code.data(), kCodeSize, data.data(), kDataSize, gs, nullptr,
+                  0u, 0x12u, 0x34u, 65536u);
+  const VU1State& st = fast_vu.state();
+  if (st.vi[1] != 11 || st.vi[2] != 22 || st.vi[3] != 33 || st.vi[4] != 8 ||
+      st.vi[5] != 55 || st.vi[6] != 66 || st.vi[7] != 0) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "test_jr_jalr_immediate_vi_write: unexpected vi "
+                  "(%d,%d,%d,%d,%d,%d,%d)",
+                  st.vi[1], st.vi[2], st.vi[3], st.vi[4], st.vi[5], st.vi[6],
+                  st.vi[7]);
+    return {false, buf};
+  }
+  return {true, ""};
+}
+
 }  // namespace
 
 int main() {
@@ -519,6 +563,7 @@ int main() {
       &test_upper_shadow_and_branch_vi_delay,
       &test_self_loop_and_hazards,
       &test_xgkick_transition,
+      &test_jr_jalr_immediate_vi_write,
   };
 
   int failures = 0;

@@ -2527,10 +2527,12 @@ void FastVU1Interpreter::exec_lower(uint32_t instr, uint8_t* vu_data,
     }
     case 0x24: {  // JR
       const uint8_t is = vu_vis(instr);
+      // PS2 VU1 hardware: only conditional integer branches (IBxx) suffer the
+      // 1-cycle VI write-to-branch delay hazard; JR/JALR read current vi[is].
+      const int32_t target_vi = (is == 0u) ? 0 : m_state.vi[is];
       m_state.branchPending = true;
       m_state.branchTarget =
-          (static_cast<uint32_t>(static_cast<uint16_t>(read_branch_vi(is))) *
-           8u) &
+          (static_cast<uint32_t>(static_cast<uint16_t>(target_vi)) * 8u) &
           kPcMask;
       m_state.branchDelay = 1u;
       return;
@@ -2538,9 +2540,10 @@ void FastVU1Interpreter::exec_lower(uint32_t instr, uint8_t* vu_data,
     case 0x25: {  // JALR
       const uint8_t it = vu_vit(instr);
       const uint8_t is = vu_vis(instr);
+      // JR/JALR read the current vi[is] value (no 1-cycle VI backup hazard).
+      const int32_t target_vi = (is == 0u) ? 0 : m_state.vi[is];
       const uint32_t target =
-          (static_cast<uint32_t>(static_cast<uint16_t>(read_branch_vi(is))) *
-           8u) &
+          (static_cast<uint32_t>(static_cast<uint16_t>(target_vi)) * 8u) &
           kPcMask;
       if (it != 0u)
         m_state.vi[it] = static_cast<int32_t>((m_state.pc + 16u) / 8u);
@@ -3279,19 +3282,24 @@ inline void FastVU1Interpreter::exec_lower_fast(const DecodedPair& decoded,
           kPcMask;
       m_state.branchDelay = 1u;
       return;
-    case LowerJr:
+    case LowerJr: {
+      // JR/JALR read current vi[is]; the 1-cycle VI backup hazard applies only
+      // to conditional integer branches (IBxx).
+      const int32_t target_vi =
+          (decoded.l_fs == 0u) ? 0 : m_state.vi[decoded.l_fs];
       m_state.branchPending = true;
-      m_state.branchTarget = (static_cast<uint32_t>(static_cast<uint16_t>(
-                                  read_branch_vi(decoded.l_fs))) *
-                              8u) &
-                             kPcMask;
+      m_state.branchTarget =
+          (static_cast<uint32_t>(static_cast<uint16_t>(target_vi)) * 8u) &
+          kPcMask;
       m_state.branchDelay = 1u;
       return;
+    }
     case LowerJalr: {
-      const uint32_t target = (static_cast<uint32_t>(static_cast<uint16_t>(
-                                   read_branch_vi(decoded.l_fs))) *
-                               8u) &
-                              kPcMask;
+      const int32_t target_vi =
+          (decoded.l_fs == 0u) ? 0 : m_state.vi[decoded.l_fs];
+      const uint32_t target =
+          (static_cast<uint32_t>(static_cast<uint16_t>(target_vi)) * 8u) &
+          kPcMask;
       if (decoded.l_ft != 0u)
         m_state.vi[decoded.l_ft] =
             static_cast<int32_t>((m_state.pc + 16u) / 8u);

@@ -1262,11 +1262,11 @@ void emit_branch_eval(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
   }
   if (d.lower_kind == FastVU1Interpreter::LowerJr ||
       d.lower_kind == FastVU1Interpreter::LowerJalr) {
+    // PS2 VU1 hardware: JR/JALR read the current vi[is] register rather than
+    // the 1-cycle delayed branch VI backup (which applies only to IBxx).
     if (d.l_fs == 0u) {
       e.u8(0x31);
       e.u8(0xC0);  // xor eax, eax
-    } else if (d.l_fs == prev_delay_vi) {
-      e.movzx_eax_slot_oldvi16();
     } else {
       e.movzx_eax_state16(off_vi(d.l_fs));
     }
