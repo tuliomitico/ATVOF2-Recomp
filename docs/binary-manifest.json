@@ -7,7 +7,6 @@
   "video_mode": "NTSC",
   "iso": {
     "filename": "ATV Offroad Fury 2 (USA) (v2.00).iso",
-    "source_path": "/home/tulio/Downloads/ATV Offroad Fury 2 (USA) (v2.00).iso",
     "format": "iso9660",
     "size_bytes": 4487446528,
     "sha256": "fb710837bbb1852f53706df6086476b507b63cc9e522777bf91446ef04cf708c",
@@ -104,7 +103,7 @@
   "recompiler": {
     "toolchain": "PS2Recomp",
     "repository": "https://github.com/ran-j/PS2Recomp.git",
-    "ps2recomp_commit": "ccc1655f4fe015b1615eb1a5d63e15acf6d69561",
+    "ps2recomp_commit": "a25c97a4284aab547cbf6f50758238c8cf4ac827",
     "config_path": "recomp/atv2_scus_972_11.toml",
     "generated_output_dir": "generated/ps2recomp",
     "compiler_flags": [

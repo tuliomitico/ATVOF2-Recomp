@@ -25,8 +25,10 @@ algebraic reassociation) from drifting away from R5900 floating-point results.
 
 ### Static drift-prevention audit (`scripts/check_no_drift.py`)
 
-Run the drift audit across source files (excluding `build/`, `generated/`,
-`extracted/`, `docs/`, `third_party/`, and `.venv/`):
+Run the drift audit across tracked source files (excluding `build/`,
+`generated/`, `extracted/`, `docs/`, `third_party/`, `.venv/`, `private/`,
+`assets/`, `roms/`, plus `scripts/check_no_drift.py`,
+`tests/python/test_check_no_drift.py`, and `tools/oracle/libretro_minimal.h`):
 
 ```bash
 poetry run python scripts/check_no_drift.py
@@ -42,7 +44,9 @@ a parity fixture requirement:
   `std::mt19937`, `random.random`, `os.urandom`, and similar). Use mapped
   guest RDRAM RNG state instead.
 - `NO_FLOAT_DELTA_PHYSICS`: Forbids variable `delta_time` or `* dt` float
-  physics integration in favor of fixed-step deterministic ticks.
+  physics integration in favor of fixed-step deterministic ticks. Because the
+  scanner flags any `dt *` or `* dt` expression anywhere in scanned code,
+  don't name variables `dt`.
 - `NO_ENGINE_PHYSICS_SOLVER`: Forbids third-party physics engines (`Box2D`,
   `PhysX`, `Bullet`, `JPH::PhysicsSystem`, `rapier`, and similar).
 - `NO_PER_STAGE_HACK`: Forbids stage/track/level conditional hacks.
@@ -83,22 +87,29 @@ occur.
 
 ## CTest and native subsystem tests
 
-Run the registered CTest suite (`native_subsystems`, `python_native_contracts`,
-and `python_no_drift_audit`) with:
+Run the registered CTest suite (`native_subsystems`, `native_vu1_conformance`,
+`python_native_contracts`, and `python_no_drift_audit`) with:
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
 
-You can also run the native subsystem fixture directly:
+You can also run either native test binary directly:
 
 ```bash
 ./build/atv2_subsystem_tests
+./build/atv2_vu1_tests
 ```
 
 `atv2_subsystem_tests` exercises `EeKernel`, `EeTimers`, `SifIopHle`,
 `GsGifDecoder`, `VulkanRenderer` (loading SPIR-V shaders from `build/shaders`),
 `Spu2Dsp`, and `enhancement_hooks`.
+
+`atv2_vu1_tests` runs eight bit-exact conformance tests comparing
+`FastVU1Interpreter` and `VU1BlockJit` against `PS2Recomp`'s reference
+`VU1Interpreter`, covering FMAC overflow and flags, `CLIP`/`FDIV`/`EFU`/waits,
+upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions, and
+`JR`/`JALR` immediate VI writes.
 
 ## Python unit tests
 

@@ -19,7 +19,8 @@ libraries before configuring the build:
 - Python 3.11 or newer and Poetry (the repository pins Python tooling in
   `pyproject.toml` and `poetry.toml`, using `.venv/`).
 - `bsdtar` or `7z` for extracting the ISO image.
-- `git` for cloning and building `third_party/PS2Recomp`.
+- `git` for cloning and building `third_party/PS2Recomp` (network access is
+  required on the first run of `./scripts/setup_ps2recomp.sh`).
 
 ## Prepare Python dependencies and disc files
 
@@ -40,9 +41,10 @@ follow these steps from the repository root:
    ./scripts/extract_disc.sh "/path/to/ATV Offroad Fury 2 (USA) (v2.00).iso" extracted/disc
    ```
 
-3. Verify that `extracted/SCUS_972.11` or `extracted/disc/SCUS_972.11` and
-   `extracted/SYSTEM.CNF` exist. By default, `atv2_recomp` checks
-   `extracted/disc/SCUS_972.11` first and falls back to `extracted/SCUS_972.11`.
+3. Verify that `extracted/disc/SCUS_972.11` and `extracted/disc/SYSTEM.CNF`
+   exist (or copy them to `extracted/SCUS_972.11` and `extracted/SYSTEM.CNF`).
+   By default, `atv2_recomp` checks `extracted/disc/SCUS_972.11` first and falls
+   back to `extracted/SCUS_972.11`.
 
 ## Build PS2Recomp and atv2_recomp
 
@@ -66,7 +68,8 @@ Follow these steps to build both the recompiler toolchain and the game binary:
    ```
 
 3. Build all native targets (`atv2_shaders`, `atv2_subsystems`,
-   `atv2_generated`, `atv2_recomp`, and `atv2_subsystem_tests`):
+   `atv2_generated`, `atv2_recomp`, `atv2_subsystem_tests`, and
+   `atv2_vu1_tests`):
 
    ```bash
    cmake --build build
@@ -84,6 +87,9 @@ Run the game with the following command:
 ```bash
 ./build/atv2_recomp --play --iso "/path/to/ATV Offroad Fury 2 (USA) (v2.00).iso"
 ```
+
+Play mode enables the asynchronous `FastAsyncGSBackend` rasterizer by default.
+Set `PS2X_GS_ASYNC=0` in the environment to force synchronous GS rasterization.
 
 ### Play mode flags
 

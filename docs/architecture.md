@@ -5,12 +5,14 @@
 runtime layers:
 
 1. **Interactive play runtime (`PS2Runtime`)**: Powers `--play` mode using
-   `third_party/PS2Recomp/ps2xRuntime` and `ps2xIOP` for windowing, Vulkan/GS
-   presentation, audio, gamepad input, and ISO/Memory Card I/O.
+   `third_party/PS2Recomp/ps2xRuntime` and `ps2xIOP` for windowing, display
+   presentation, CPU GS rasterization (`FastAsyncGSBackend` over
+   `GSCpuBackend`), audio, gamepad input, and ISO/Memory Card I/O.
 2. **Deterministic native subsystems (`atv2_subsystems`)**: Provides isolated,
-   wall-clock-free Emotion Engine HLE, GS/GIF decoding, Vulkan shader
-   rendering, SPU2 DSP mixing, R5900 ISA operations, enhancement hooks, and
-   lockstep verification used by `--verify` and `atv2_subsystem_tests`.
+   wall-clock-free Emotion Engine HLE, GS/GIF decoding, standalone Vulkan
+   shader rendering (`VulkanRenderer`), SPU2 DSP mixing, R5900 ISA operations,
+   enhancement hooks, and lockstep verification used by `--verify` and
+   `atv2_subsystem_tests`.
 
 ## Binary memory layout
 
@@ -33,10 +35,34 @@ bounds, global pointers, and struct layouts.
 
 In `native/game_main.cpp`, `run_play_mode()` initializes `PS2Runtime`, loads
 the guest ELF, applies `cdRoot`, `hostRoot`, `mcRoot`, and `cdImage` paths
-immediately after `loadELF()`, and installs a guest `malloc` guard
-(`atv2_play_malloc_hle`) at `0x0036BD98`. That guard prevents large
-allocations (`size > 0x01000000`) from colliding with the `0x00080000`-byte libc
-headroom below the runtime heap limit.
+immediately after `loadELF()`, and installs five runtime override layers:
+
+- **Guest `malloc` guard (`atv2_play_malloc_hle` at `0x0036BD98`)**: Prevents
+  large allocations (`size > 0x01000000`) from colliding with the
+  `0x00080000`-byte libc headroom below the runtime heap limit.
+- **MPEG movie audio and video overrides (`native/runtime/mpeg_audio_demux.cpp`)**:
+  Replaces `sceMpegInit`, `sceMpegCreate`, `sceMpegAddStrCallback`,
+  `sceMpegDemuxPssRing`, `sceMpegIsEnd`, and `sceMpegReset` so `private_stream_1`
+  (`0xBD`) audio callbacks run synchronously with ring-buffer backpressure and
+  MPEG Program End (`0xB9`) finalizes stream EOF. It also wraps GIF `A+D`
+  `TEST_1`/`TEST_2` emission (`0x001874C0`) to normalize `ZTE=0` (`0x1001`) to
+  `ZTE=1 | ZTST=ALWAYS` so `.PSS` movie frames render visibly.
+- **`PS2SOUND.IRX` overrides (`native/runtime/ps2sound_overrides.cpp`)**:
+  Patches all 13 `WaitEventFlag(gEventFlag, 0, 0, &res)` sites in IOP RAM to
+  return `KE_EVF_ILPAT` (`-423`), preventing `SoundEntry`/`StreamEntry` thread
+  deadlocks, and wraps EE RPC senders (`0x002F0150` Normal, `0x002F01F0` Batch)
+  to translate EE pseudo-LBNs into `IopCdvd` virtual-ISO or ISO9660 sector LBNs.
+- **Fast VU1 interpreter and JIT (`native/runtime/vu1_fast.cpp`,
+  `native/runtime/vu1_jit.cpp`)**: Replaces `PS2Runtime`'s default VU1
+  MSCAL/MSCNT callbacks with the cycle- and bit-exact `FastVU1Interpreter` and
+  SSE4.1 `VU1BlockJit`, adding per-PC decode caching, dead-flag detection,
+  direct block tail-chaining, and active-XGKICK batching.
+- **GS menu optimizations (`native/runtime/gs_menu_opt.cpp`)**: Installs
+  `FastAsyncGSBackend` over `GSCpuBackend` to unblock depth-free `AFAIL=FB_ONLY`
+  Z-alias sprite draws, track dirty VRAM pages lazily across `TEXFLUSH` calls,
+  cull degenerate or offscreen primitives, and hoist `PSMCT32`/`PSMT8`/`PSMT4`
+  uploads. It reads `PS2X_GS_ASYNC` (`0` = synchronous, async by default), then
+  forces `PS2X_GS_ASYNC=0` so `PS2Runtime::run()` keeps the custom backend.
 
 During boot, the guest program performs the following sequence:
 

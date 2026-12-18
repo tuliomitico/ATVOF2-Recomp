@@ -85,8 +85,9 @@ often miss:
   follow a `jr rs` or `j` block end.
 - **Syscall stub discovery**: Finds `addiu $v1, $zero, imm; syscall; jr $ra`
   sequences in `.text`.
-- **Static C++ constructors**: Scans `.init_ctors` (`0x0044C000` to
-  `0x00451670`) and its pointer table (`0x00451670` to `0x00451900`).
+- **Static C++ constructors**: Scans constructor code in `.init_ctors`
+  (`0x0044C000` to `0x00451670`) and its pointer table (`0x00451670` to
+  `0x00451900`), which sit inside the `0x0044C000`–`0x00451FFF` section bounds.
 - **Closure over `J` and `JAL`**: Iteratively adds all `JAL` targets and
   cross-function `J` tail-call targets within `.text` and `.init_ctors`.
 
@@ -129,3 +130,18 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml` or
 - **`SetupThread(stack=-1)` stack placement**: Main thread stack initialization
   must place `sp` above `0x01F80000` (`0x01FFFFF0`) so async callback stacks
   allocated downward from `0x01F80000` don't collide with the main stack.
+
+## Reference PS2Recomp patches (`recomp/patches/`)
+
+The `recomp/patches/` directory holds three optional reference patches for
+`third_party/PS2Recomp` that accelerate menu rendering and fix VU1 indirect
+jumps:
+
+- `gs_menu_perf.patch`: Adds 512-bit `PageMask` bitmask tracking,
+  `TargetSpanCache`/`TexSpanCache` reuse in `GSCpuBackend`, and cached
+  `GSDrawState` in `GS` to reduce per-primitive overhead.
+- `vif1_unpack_fast.patch`: Adds an SSE4.1 `unpackVif1LinearFast` fast path to
+  `ps2_vif1_interpreter.cpp` for common linear VIF1 `UNPACK` formats.
+- `vu1_jr_jalr_vi.patch`: Updates `JR` and `JALR` in `ps2_vu1_lower.cpp` to
+  read the current `vi[is]` register directly rather than the 1-cycle
+  conditional-branch VI delay backup.
