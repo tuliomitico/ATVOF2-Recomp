@@ -98,6 +98,7 @@ add_executable(atv2_recomp
     runtime/gs_menu_opt.cpp
     runtime/lockstep_verify.cpp
     runtime/mpeg_audio_demux.cpp
+    runtime/iso_lbn_map.cpp
     runtime/ps2sound_overrides.cpp
     runtime/r5900_interpreter.cpp
     runtime/vu1_fast.cpp
