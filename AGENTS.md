@@ -13,20 +13,18 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   ```bash
   poetry install --no-root
   ```
-- **Build `third_party/PS2Recomp` once** (clones/builds `ps2_recomp`, `ps2_analyzer`, `ps2_runtime` in `third_party/PS2Recomp/build`):
-  ```bash
-  ./scripts/setup_ps2recomp.sh
-  ```
-- **Configure & build native targets** (requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU):
+- **Configure & build native targets and AOT tools** (requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU; network access is needed on first configure for CMake `FetchContent` dependencies `raylib`, `ELFIO`, `toml11`, `fmt`, `libdwarf`, and `rabbitizer`):
   ```bash
   cmake -B build -G Ninja
   cmake --build build
   ```
 - **Focused target rebuilds**:
   ```bash
+  cmake --build build --target ps2_recomp
   cmake --build build --target atv2_recomp
   cmake --build build --target atv2_subsystem_tests
   cmake --build build --target atv2_vu1_tests
+  cmake --build build --target atv2_runtime_tests
   cmake --build build --target atv2_shaders
   ```
 - **Play mode**: pass `--iso` (or place image at `extracted/ATV2.iso`) because ATV2 issues raw LBN `sceCdRead` calls; `--cd-root` alone is insufficient for raw sector reads:
@@ -36,7 +34,7 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
 
 ## Verification & Single-Test Commands
 
-- **All CTest suites** (`native_subsystems`, `native_vu1_conformance`, `python_native_contracts`, `python_no_drift_audit`):
+- **All CTest suites** (`native_subsystems`, `native_vu1_conformance`, `native_runtime_contracts`, `python_native_contracts`, `python_no_drift_audit`):
   ```bash
   ctest --test-dir build --output-on-failure
   ```
@@ -45,6 +43,7 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   ctest --test-dir build -R native_vu1_conformance --output-on-failure
   ./build/atv2_subsystem_tests
   ./build/atv2_vu1_tests
+  ./build/atv2_runtime_tests
   ```
 - **Single Python test module**:
   ```bash
@@ -74,13 +73,15 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
 `generated/ps2recomp/` is gitignored and **must never be edited by hand**. Changes to lifted code go through `recomp/atv2_scus_972_11.toml`, `scripts/generate_func_map.py`, `scripts/pin_toml.py`, or `scripts/post_lift.py`:
 
 ```bash
+cmake --build build --target ps2_recomp
 poetry run python scripts/generate_func_map.py
-./third_party/PS2Recomp/build/ps2xRecomp/ps2_recomp recomp/atv2_scus_972_11.toml
+./build/ps2_recomp recomp/atv2_scus_972_11.toml
 # If section bounds/symbols changed, refresh non-code skips and re-lift:
 poetry run python scripts/pin_toml.py
-./third_party/PS2Recomp/build/ps2xRecomp/ps2_recomp recomp/atv2_scus_972_11.toml
+./build/ps2_recomp recomp/atv2_scus_972_11.toml
 # Required after every lift (must stay idempotent; asserted by test_parity_boot.py):
 poetry run python scripts/post_lift.py generated/ps2recomp --check-idempotent
+cmake -B build -G Ninja
 cmake --build build
 ```
 
@@ -91,20 +92,20 @@ cmake --build build
 
 - **Two runtime layers share `atv2_generated`**:
 
-  - `--play` (`native/game_main.cpp:run_play_mode()`): uses `third_party/PS2Recomp`'s `PS2Runtime` + `ps2xIOP` + `raylib`, layered with ATV2 runtime overrides installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
+  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`) + `native/ps2_iop` (`ps2_iop`) + `raylib`, layered with ATV2 runtime overrides installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.
 
 - **`PS2X_GS_ASYNC` override quirk**: `native/runtime/gs_menu_opt.cpp` reads `PS2X_GS_ASYNC` (`0` = sync, default async) to configure `FastAsyncGSBackend`, then forces `setenv("PS2X_GS_ASYNC", "0", 1)` so `PS2Runtime::run()` does not overwrite the custom raster backend.
 
 - **Build quirks (`native/CMakeLists.txt`)**:
 
-  - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O1`; `atv2_recomp` links `-flto=auto` and lists `atv2_generated` twice around `libps2_runtime.a`/`libps2_iop.a`/`libraylib.a` to satisfy static circular symbol resolution.
-  - `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_menu_opt.cpp` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
+  - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O1`; `atv2_recomp` links `-flto=auto` and uses `$<LINK_GROUP:RESCAN,atv2_generated,ps2_runtime>` to satisfy static circular symbol resolution.
+  - `ps2_runtime`, `ps2_iop`, `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_menu_opt.cpp` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
   - Keep `ATV2_STRICT_FLAGS` (`-fno-strict-aliasing -fno-fast-math -ffp-contract=off -frounding-math -fno-associative-math -fno-reciprocal-math -mfpmath=sse -msse4.1`) on all native targets to match R5900 FP semantics.
 
 ## Determinism & Drift Audit (`scripts/check_no_drift.py`)
 
-`scripts/check_no_drift.py` scans all tracked source files (`.c/.cpp/.h/.hpp/.py/...`, excluding `build/`, `generated/`, `extracted/`, `docs/`, `third_party/`, `.venv/`, `assets/`, `roms/`, `private/`) and fails CI on:
+`scripts/check_no_drift.py` scans all tracked source files (`.c/.cpp/.h/.hpp/.py/...`, excluding `build/`, `generated/`, `extracted/`, `docs/`, `third_party/`, `.venv/`, `assets/`, `roms/`, `private/`, and the vendored upstream trees `native/ps2_runtime/`, `native/ps2_iop/`, `tools/ps2recomp/`) and fails CI on:
 
 - `NO_WALL_CLOCK`: host clocks/timers (`steady_clock`, `system_clock`, `high_resolution_clock`, `gettimeofday`, `clock_gettime`, `SDL_GetTicks`, `glfwGetTime`, `time.time`, `time.monotonic`, `time.perf_counter`, `datetime.now`, etc.).
 - `NO_HOST_RNG`: `rand(`, `srand(`, `std::mt19937`, `std::random_device`, `random.*`, `os.urandom`, etc. Use guest RDRAM RNG state or an explicit deterministic PRNG (e.g., `SplitMix64`).

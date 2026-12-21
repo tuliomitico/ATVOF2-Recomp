@@ -5,9 +5,9 @@
 runtime layers:
 
 1. **Interactive play runtime (`PS2Runtime`)**: Powers `--play` mode using
-   `third_party/PS2Recomp/ps2xRuntime` and `ps2xIOP` for windowing, display
-   presentation, CPU GS rasterization (`FastAsyncGSBackend` over
-   `GSCpuBackend`), audio, gamepad input, and ISO/Memory Card I/O.
+   the vendored `native/ps2_runtime/` and `native/ps2_iop/` libraries for
+   windowing, display presentation, CPU GS rasterization (`FastAsyncGSBackend`
+   over `GSCpuBackend`), audio, gamepad input, and ISO/Memory Card I/O.
 2. **Deterministic native subsystems (`atv2_subsystems`)**: Provides isolated,
    wall-clock-free Emotion Engine HLE, GS/GIF decoding, standalone Vulkan
    shader rendering (`VulkanRenderer`), SPU2 DSP mixing, R5900 ISA operations,

@@ -19,8 +19,8 @@ libraries before configuring the build:
 - Python 3.11 or newer and Poetry (the repository pins Python tooling in
   `pyproject.toml` and `poetry.toml`, using `.venv/`).
 - `bsdtar` or `7z` for extracting the ISO image.
-- `git` for cloning and building `third_party/PS2Recomp` (network access is
-  required on the first run of `./scripts/setup_ps2recomp.sh`).
+- `git` for CMake `FetchContent` dependencies (`raylib`, `ELFIO`, `toml11`,
+  `fmt`, `libdwarf`, `rabbitizer`) on first configure.
 
 ## Prepare Python dependencies and disc files
 
@@ -46,32 +46,34 @@ follow these steps from the repository root:
    By default, `atv2_recomp` checks `extracted/disc/SCUS_972.11` first and falls
    back to `extracted/SCUS_972.11`.
 
-## Build PS2Recomp and atv2_recomp
+## Build tools, lift ELF, and build `atv2_recomp`
 
-The native build links against static libraries compiled from
-`third_party/PS2Recomp` (`libps2_runtime.a`, `libps2_iop.a`, and `libraylib.a`).
-Follow these steps to build both the recompiler toolchain and the game binary:
+The `PS2Recomp` AOT tool (`tools/ps2recomp/`) and customized EE/IOP runtime
+libraries (`native/ps2_runtime/`, `native/ps2_iop/`) are version-controlled
+directly in this repository and built from a single unified CMake project:
 
-1. Clone and build `third_party/PS2Recomp`:
-
-   ```bash
-   ./scripts/setup_ps2recomp.sh
-   ```
-
-   This script configures `third_party/PS2Recomp/build` with Ninja and builds
-   the `ps2_recomp`, `ps2_analyzer`, and `ps2_runtime` targets.
-
-2. Configure the main CMake project from the repository root:
+1. Configure CMake and build the AOT recompiler tool (`ps2_recomp`):
 
    ```bash
    cmake -B build -G Ninja
+   cmake --build build --target ps2_recomp
    ```
 
-3. Build all native targets (`atv2_shaders`, `atv2_subsystems`,
-   `atv2_generated`, `atv2_recomp`, `atv2_subsystem_tests`, and
-   `atv2_vu1_tests`):
+2. Lift `extracted/SCUS_972.11` into `generated/ps2recomp/` and apply post-lift
+   hooks (required once on a fresh clone, or whenever `recomp/` changes):
 
    ```bash
+   ./build/ps2_recomp recomp/atv2_scus_972_11.toml
+   poetry run python scripts/post_lift.py generated/ps2recomp --check-idempotent
+   ```
+
+3. Reconfigure so CMake picks up `generated/ps2recomp/*.cpp`, then build all
+   native targets (`ps2_recomp`, `ps2_iop`, `ps2_runtime`, `atv2_shaders`,
+   `atv2_subsystems`, `atv2_generated`, `atv2_recomp`, `atv2_subsystem_tests`,
+   `atv2_vu1_tests`, and `atv2_runtime_tests`):
+
+   ```bash
+   cmake -B build -G Ninja
    cmake --build build
    ```
 

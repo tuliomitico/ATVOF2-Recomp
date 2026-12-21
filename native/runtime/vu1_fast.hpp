@@ -14,8 +14,7 @@ namespace atv2::runtime {
 class VU1BlockJit;
 
 // Fast, cycle- and bit-exact VU1 microcode interpreter installed via
-// PS2Memory::setVu1MscalCallback / setVu1MscntCallback without modifying
-// third_party/PS2Recomp.
+// PS2Memory::setVu1MscalCallback / setVu1MscntCallback over native/ps2_runtime.
 //
 // Optimizations over PS2Recomp's reference VU1Interpreter:
 //  1. Never zeroes the 64 KiB XGKICK packet buffer on MSCAL/XGKICK.

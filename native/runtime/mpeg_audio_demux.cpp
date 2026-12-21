@@ -621,7 +621,7 @@ void atv2_gif_emit_ad_reg_hle(uint8_t* rdram, R5900Context* ctx,
         // writes TEST_1 = 0x1001 (ATE=1, ATST=NEVER, AFAIL=FB_ONLY, ZTE=0,
         // ZTST=NEVER), causing every movie pixel to fail ZTST=NEVER. Normalize
         // ZTE=0 to ZTE=1 | ZTST=ALWAYS (0x31001), matching real GS behavior and
-        // all other ATV2 2D sprites without modifying third_party/PS2Recomp.
+        // all other ATV2 2D sprites without patching native/ps2_runtime.
         SET_GPR_U64(
             ctx, 6,
             (val & ~kGsTestZtstMask) | kGsTestZteBit | kGsTestZtstAlways);

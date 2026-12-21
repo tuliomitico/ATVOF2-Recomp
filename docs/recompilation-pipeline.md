@@ -29,39 +29,47 @@ This guide describes how `SCUS_972.11` is analyzed, lifted into
 
 ## Run the re-lift pipeline
 
-Ensure `extracted/SCUS_972.11` exists and `third_party/PS2Recomp` is built
-before re-lifting. Follow these steps from the repository root:
+Ensure `extracted/SCUS_972.11` exists and `build/ps2_recomp` is built before
+re-lifting. Follow these steps from the repository root:
 
-1. Regenerate the function map (`recomp/atv2_functions.csv`):
+1. Build the AOT recompiler tool (if not already built):
+
+   ```bash
+   cmake -B build -G Ninja
+   cmake --build build --target ps2_recomp
+   ```
+
+2. Regenerate the function map (`recomp/atv2_functions.csv`):
 
    ```bash
    poetry run python scripts/generate_func_map.py
    ```
 
-2. Lift `extracted/SCUS_972.11` into `generated/ps2recomp/`:
+3. Lift `extracted/SCUS_972.11` into `generated/ps2recomp/`:
 
    ```bash
-   ./third_party/PS2Recomp/build/ps2xRecomp/ps2_recomp recomp/atv2_scus_972_11.toml
+   ./build/ps2_recomp recomp/atv2_scus_972_11.toml
    ```
 
-3. Optional: Refresh the pinned non-code `skip` list in
+4. Optional: Refresh the pinned non-code `skip` list in
    `recomp/atv2_scus_972_11.toml` and re-run `ps2_recomp` if section bounds or
    symbols changed:
 
    ```bash
    poetry run python scripts/pin_toml.py
-   ./third_party/PS2Recomp/build/ps2xRecomp/ps2_recomp recomp/atv2_scus_972_11.toml
+   ./build/ps2_recomp recomp/atv2_scus_972_11.toml
    ```
 
-4. Apply post-lift enhancement hooks and verify idempotency:
+5. Apply post-lift enhancement hooks and verify idempotency:
 
    ```bash
    poetry run python scripts/post_lift.py generated/ps2recomp --check-idempotent
    ```
 
-5. Rebuild the native binaries:
+6. Rebuild the native binaries:
 
    ```bash
+   cmake -B build -G Ninja
    cmake --build build
    ```
 
@@ -109,8 +117,8 @@ whenever `generated/ps2recomp/` is present.
 
 ## Pinned stubs and PS2Recomp behaviors
 
-Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml` or
-`third_party/PS2Recomp`:
+Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml`,
+`tools/ps2recomp/`, `native/ps2_runtime/`, or `native/ps2_iop/`:
 
 - **Pinned `sceCdDiskReady` stub**: `sub_00376408` binds SIF RPC `0x8000059A`
   (`CD_SERVER_DISKREADY`), which `ps2xIOP` doesn't serve natively. Keep
@@ -131,17 +139,23 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml` or
   must place `sp` above `0x01F80000` (`0x01FFFFF0`) so async callback stacks
   allocated downward from `0x01F80000` don't collide with the main stack.
 
-## Reference PS2Recomp patches (`recomp/patches/`)
+## Integrated PS2Recomp runtime optimizations
 
-The `recomp/patches/` directory holds three optional reference patches for
-`third_party/PS2Recomp` that accelerate menu rendering and fix VU1 indirect
-jumps:
+All former standalone patches under `recomp/patches/` are now maintained
+directly in the version-controlled `native/ps2_runtime/` and `native/ps2_iop/`
+trees (see `THIRD_PARTY.md` for the full list):
 
-- `gs_menu_perf.patch`: Adds 512-bit `PageMask` bitmask tracking,
-  `TargetSpanCache`/`TexSpanCache` reuse in `GSCpuBackend`, and cached
-  `GSDrawState` in `GS` to reduce per-primitive overhead.
-- `vif1_unpack_fast.patch`: Adds an SSE4.1 `unpackVif1LinearFast` fast path to
-  `ps2_vif1_interpreter.cpp` for common linear VIF1 `UNPACK` formats.
-- `vu1_jr_jalr_vi.patch`: Updates `JR` and `JALR` in `ps2_vu1_lower.cpp` to
-  read the current `vi[is]` register directly rather than the 1-cycle
-  conditional-branch VI delay backup.
+- **GS menu performance (`native/ps2_runtime/src/lib/gs/`)**: Adds 512-bit
+  `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache` reuse in
+  `GSCpuBackend`, and cached `GSDrawState` in `GS` to reduce per-primitive
+  overhead.
+- **VIF1 linear unpack fast path
+  (`native/ps2_runtime/src/lib/ps2_vif1_interpreter.cpp`)**: Adds an SSE4.1
+  `unpackVif1LinearFast` fast path for common linear VIF1 `UNPACK` formats.
+- **VU1 `JR`/`JALR` immediate VI read
+  (`native/ps2_runtime/src/lib/vu/ps2_vu1_lower.cpp`)**: Reads the current
+  `vi[is]` register directly rather than the 1-cycle conditional-branch VI
+  delay backup.
+- **Non-resident IRX cleanup
+  (`native/ps2_iop/src/emulator/iop_emulator.cpp`)**: Terminates threads and
+  removes RPC servers of non-resident modules such as `USBD.IRX`.

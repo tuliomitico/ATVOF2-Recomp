@@ -11,8 +11,8 @@ class PS2Runtime;
 
 namespace atv2::runtime {
 
-// Installs play-mode overrides for ATV2's PS2SOUND.IRX audio pipeline without
-// modifying third_party/PS2Recomp:
+// Installs play-mode overrides for ATV2's PS2SOUND.IRX audio pipeline layered
+// over native/ps2_runtime and native/ps2_iop:
 //   1. Patches PS2SOUND.IRX's 13 WaitEventFlag(gEventFlag, 0, 0, &res) call
 //      sites in IOP RAM to `addiu $v0, $zero, -423` (KE_EVF_ILPAT), matching
 //      Sony's IOPRP255 THREADMAN so ps2xIOP does not permanently deadlock

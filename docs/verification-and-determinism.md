@@ -27,7 +27,8 @@ algebraic reassociation) from drifting away from R5900 floating-point results.
 
 Run the drift audit across tracked source files (excluding `build/`,
 `generated/`, `extracted/`, `docs/`, `third_party/`, `.venv/`, `private/`,
-`assets/`, `roms/`, plus `scripts/check_no_drift.py`,
+`assets/`, `roms/`, the vendored upstream trees `native/ps2_runtime/`,
+`native/ps2_iop/`, and `tools/ps2recomp/`, plus `scripts/check_no_drift.py`,
 `tests/python/test_check_no_drift.py`, and `tools/oracle/libretro_minimal.h`):
 
 ```bash
@@ -88,17 +89,19 @@ occur.
 ## CTest and native subsystem tests
 
 Run the registered CTest suite (`native_subsystems`, `native_vu1_conformance`,
-`python_native_contracts`, and `python_no_drift_audit`) with:
+`native_runtime_contracts`, `python_native_contracts`, and
+`python_no_drift_audit`) with:
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
 
-You can also run either native test binary directly:
+You can also run any native test binary directly:
 
 ```bash
 ./build/atv2_subsystem_tests
 ./build/atv2_vu1_tests
+./build/atv2_runtime_tests
 ```
 
 `atv2_subsystem_tests` exercises `EeKernel`, `EeTimers`, `SifIopHle`,

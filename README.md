@@ -19,8 +19,8 @@ Fury 2 (USA, v2.00)** (`SCUS-97211`).The game's own code is translated ahead of 
 - **Boot & Static Recompilation (`SCUS-97211`)**: All `8,934` EE functions statically lifted via `PS2Recomp` with automated vtable `J`-thunk and `lui`/`addiu` code-pointer recovery (`scripts/generate_func_map.py`), pinned `sceCdDiskReady@0x00376408` stub, lifted `rand`/`srand` (`_rand_next` at `0x00412270`), `INTC_GS` VSync & W1C `GS_CSR` IRQ clearing, `INTC_VIF1` + `VIF1_FBRST.STC` 3-slot VRAM texture streaming stall/resume, `SetupThread(stack=-1)` main/async stack separation, R5900 `CVT.W.S` saturation, `dispatchGuestBranch` unwind epoch tracking across recursive yields, and non-resident `USBD.IRX` thread cleanup so `KEYBD.IRX` initializes cleanly.
 - **Intro FMVs & Movie Playback (`RAINBOW.PSS`, `INTRO.PSS`, `ATTRACT*.PSS`)**: Direct `sceMpegDemuxPssRing` PCM callback dispatch (`native/runtime/mpeg_audio_demux.cpp`) fixing `0xC000`-byte EE audio ring buffer byte-shift white noise and `EeDispatcherTransfer` exception stalls, `sceMpegIsEnd`/`sceMpegReset` EOF signaling for clean transitions (`RAINBOW.PSS` → Safety Alert → `INTRO.PSS`), and `TEST_1`/`TEST_2` `ZTE=0` normalization (`0x1001` → `0x31001`) fixing the black-screen video bug on `640×448` MPEG sprite draws.
 - **Menu Audio & `PS2SOUND.IRX` SFX/Streams (`UI.AUD`, `AUDIO.RES`)**: Native SIF RPC overrides (`native/runtime/ps2sound_overrides.cpp`) translating EE pseudo-LBNs to IOP ISO9660/virtual-ISO LSNs across Normal (`LoadSoundCD`) and double-buffered Batch (`LoadStreamCD`, `PlaySound`) commands, plus runtime IOP RAM patching of all 13 `WaitEventFlag(gEventFlag, 0, 0, &res)` sites to return `KE_EVF_ILPAT` (`-423`) and unblock `SoundEntry`/`StreamEntry` SPU2 playback.
-- **60 FPS Menu Shell & VU1/GS Acceleration**: Cycle- and bit-exact `FastVU1Interpreter` + SSE4.1 `VU1BlockJit` (`native/runtime/vu1_fast.cpp`, `native/runtime/vu1_jit.cpp`) with direct block tail-chaining and active-XGKICK batching, paired with `FastAsyncGSBackend` (`native/runtime/gs_menu_opt.cpp`) adding lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking, degenerate/offscreen primitive culling, scanline-hoisted `PSMCT32`/`PSMT8`/`PSMT4` uploads, and reference `PS2Recomp` GS/VIF1 fast-path patches (`recomp/patches/`) — raising Main Menu, Single Player, Race Prep, and ATV & Rider Select from `4.2–4.8 FPS` to `59.6–60.0 FPS` (`0` audio underruns, `0` black frames).
-- **Deterministic Verification & Parity Tooling**: Headless lockstep execution (`atv2_recomp --verify`), `boot_300f.oracle.jsonl` 300-frame libretro oracle parity, Unicorn R5900 ISA conformance fuzzer (`tools/isa_fuzzer/fuzzer.py`), 7-test bit-exact `atv2_vu1_tests` (`native_vu1_conformance`), `atv2_subsystem_tests`, and static drift-prevention audit (`scripts/check_no_drift.py`).
+- **60 FPS Menu Shell & VU1/GS Acceleration**: Cycle- and bit-exact `FastVU1Interpreter` + SSE4.1 `VU1BlockJit` (`native/runtime/vu1_fast.cpp`, `native/runtime/vu1_jit.cpp`) with direct block tail-chaining and active-XGKICK batching, paired with `FastAsyncGSBackend` (`native/runtime/gs_menu_opt.cpp`) adding lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking, degenerate/offscreen primitive culling, scanline-hoisted `PSMCT32`/`PSMT8`/`PSMT4` uploads, and integrated `native/ps2_runtime` GS/VIF1/VU1 fast paths — raising Main Menu, Single Player, Race Prep, and ATV & Rider Select from `4.2–4.8 FPS` to `59.6–60.0 FPS` (`0` audio underruns, `0` black frames).
+- **Deterministic Verification & Parity Tooling**: Headless lockstep execution (`atv2_recomp --verify`), `boot_300f.oracle.jsonl` 300-frame libretro oracle parity, Unicorn R5900 ISA conformance fuzzer (`tools/isa_fuzzer/fuzzer.py`), 8-test bit-exact `atv2_vu1_tests` (`native_vu1_conformance`), `atv2_runtime_tests` (`native_runtime_contracts`), `atv2_subsystem_tests`, and static drift-prevention audit (`scripts/check_no_drift.py`).
 
 
 
@@ -62,8 +62,8 @@ Reference metadata files in `docs/`:
 ## Quick start
 
 Before building, ensure you have extracted your legally owned NTSC USA v2.00
-disc image and built `third_party/PS2Recomp`. See
-[Getting started](docs/getting-started.md) for full prerequisite details.
+disc image. See [Getting started](docs/getting-started.md) for full prerequisite
+details.
 
 Follow these steps to build and run the project from the repository root:
 
@@ -73,13 +73,18 @@ Follow these steps to build and run the project from the repository root:
    poetry install --no-root
    ```
 
-2. Build `PS2Recomp` (required once):
+2. Configure and build the AOT recompiler tool (`ps2_recomp`), then lift
+   `extracted/SCUS_972.11` into `generated/ps2recomp/` (first clone):
 
    ```bash
-   ./scripts/setup_ps2recomp.sh
+   cmake -B build -G Ninja
+   cmake --build build --target ps2_recomp
+   ./build/ps2_recomp recomp/atv2_scus_972_11.toml
+   poetry run python scripts/post_lift.py generated/ps2recomp --check-idempotent
    ```
 
-3. Configure and build the native binaries and shaders:
+3. Reconfigure (so CMake picks up `generated/ps2recomp/*.cpp`) and build all
+   native binaries and shaders:
 
    ```bash
    cmake -B build -G Ninja
@@ -100,20 +105,23 @@ Follow these steps to build and run the project from the repository root:
 
 ## Repository layout
 
-- `native/`: Host entry point (`game_main.cpp`), unit test fixture
-  (`subsystem_fixture.cpp`), HLE (`hle/`), GS/Vulkan (`gpu/`), SPU2 audio
-  (`audio/`), and R5900 runtime and lockstep tools (`runtime/`).
+- `native/`: Host entry point (`game_main.cpp`), unit test fixtures
+  (`subsystem_fixture.cpp`, `vu1_fixture.cpp`, `runtime_fixture.cpp`), vendored
+  PS2 EE runtime (`ps2_runtime/`) and IOP emulator (`ps2_iop/`), HLE (`hle/`),
+  GS/Vulkan (`gpu/`), SPU2 audio (`audio/`), and R5900 runtime and lockstep
+  tools (`runtime/`).
+- `tools/`: Host-side AOT MIPS R5900 static recompiler (`ps2recomp/`),
+  libretro oracle harness and fixtures (`oracle/`), audit helpers (`audit/`),
+  and the Unicorn R5900 ISA conformance fuzzer (`isa_fuzzer/`).
 - `recomp/`: `PS2Recomp` TOML configuration (`atv2_scus_972_11.toml`) and
   authoritative function map (`atv2_functions.csv`).
 - `generated/ps2recomp/`: Lifted C++ sources and headers produced by
-  `PS2Recomp` (never edit these files manually).
-- `scripts/`: Disc extraction, `PS2Recomp` setup, function map generation, TOML
-  pinning, post-lift hook injection, and drift auditing.
-- `tools/`: Libretro oracle harness and fixtures (`oracle/`), and the Unicorn
-  R5900 ISA conformance fuzzer (`isa_fuzzer/`).
+  `ps2_recomp` (never edit these files manually).
+- `scripts/`: Disc extraction, function map generation, TOML pinning, post-lift
+  hook injection, and drift auditing.
 - `tests/python/`: Python unit tests for boot oracle invariants, manifest
   alignment, idempotency, and drift-prevention rules.
-- `third_party/PS2Recomp/`: Submodule or cloned `PS2Recomp` compiler and
-  runtime libraries.
+- `THIRD_PARTY.md` & `licenses/`: Upstream provenance and licenses for vendored
+  components.
 - `extracted/`: Extracted disc files (`SCUS_972.11`, `SYSTEM.CNF`, `disc/`),
   and memory card directories (`mc0/`, `mc1/`).

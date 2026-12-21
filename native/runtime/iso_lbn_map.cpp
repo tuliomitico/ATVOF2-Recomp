@@ -30,8 +30,7 @@ uint32_t align_sectors(uint64_t bytes) noexcept {
   return static_cast<uint32_t>((bytes + kSectorSize - 1u) / kSectorSize);
 }
 
-// Mirrors
-// third_party/PS2Recomp/ps2xIOP/src/emulator/imports/iop_cdvd.cpp:isoName()
+// Mirrors native/ps2_iop/src/emulator/imports/iop_cdvd.cpp:isoName()
 std::string iso_name(const std::filesystem::path& path, bool directory) {
   std::string name = path.filename().string();
   for (char& ch : name) {
