@@ -114,6 +114,12 @@ You can also run any native test binary directly:
 upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions, and
 `JR`/`JALR` immediate VI writes.
 
+`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs five regression tests
+against `ps2_runtime`: recursive `dispatchGuestBranch()` checkpoint yield
+unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software `double` libm stub
+ABI (`$a0` -> `$v0`), GS Local-to-Host reverse VIF1 DMA (`DIR=0`), and pending
+DMAC1 interrupt delivery on `EnableDmac`/`iEnableDmac`.
+
 ## Python unit tests
 
 Run the Python test suite (`tests/python/test_parity_boot.py` and

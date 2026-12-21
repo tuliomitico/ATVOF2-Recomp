@@ -10,10 +10,10 @@ upstream license.
 ### PS2Recomp (`ran-j/PS2Recomp`)
 
 - **Upstream**: https://github.com/ran-j/PS2Recomp (`main` branch)
-- **Pinned base commit**: [`a25c97a4284aab547cbf6f50758238c8cf4ac827`](https://github.com/ran-j/PS2Recomp/commit/a25c97a4284aab547cbf6f50758238c8cf4ac827)
-  - **Date**: `2026-12-11 01:37:51 -0300`
-  - **Subject**: `Store packet DMA QWC once, in terminate (#378)`
-  - **Check newer upstream commits**: https://github.com/ran-j/PS2Recomp/compare/a25c97a4284aab547cbf6f50758238c8cf4ac827...main
+- **Pinned base commit**: [`5f8756a3235ad42240f96558f4bbf2a44e8b9997`](https://github.com/ran-j/PS2Recomp/commit/5f8756a3235ad42240f96558f4bbf2a44e8b9997)
+  - **Date**: `2026-12-20 21:11:10 +0800`
+  - **Subject**: `Sign-extend the guest fseek offset before converting to host long (#489)`
+  - **Check newer upstream commits**: https://github.com/ran-j/PS2Recomp/compare/5f8756a3235ad42240f96558f4bbf2a44e8b9997...main
 - **License**: GNU General Public License v3.0 — see
   [licenses/PS2Recomp-GPL-3.0.txt](licenses/PS2Recomp-GPL-3.0.txt)
 - **Repository locations**:
@@ -33,6 +33,11 @@ upstream license.
   - `native/ps2_runtime/include/runtime/ee_scheduler.h` and
     `native/ps2_runtime/src/lib/Kernel/EeScheduler.cpp`: IRQ dispatch return
     reporting and scheduler fixes.
+  - `native/ps2_runtime/src/lib/Kernel/Syscalls/Interrupt.cpp`: deliver
+    already-pending `D_STAT.CIS` interrupts when `setCauseEnabled()` enables a
+    DMAC channel (`EnableDmac`/`iEnableDmac`).
+  - `native/ps2_runtime/src/lib/Kernel/Stubs/LibC.cpp`: use the R5900 software
+    `double` GPR ABI (`$a0` -> `$v0`) in `ps2_stubs::{sin,cos,floor,fabs}`.
   - `native/ps2_runtime/src/lib/Kernel/Syscalls/System.cpp`:
     `SetupThread(stack=-1)` main/async stack separation and system syscall
     fixes.
@@ -40,11 +45,16 @@ upstream license.
     `native/ps2_runtime/src/lib/gs/gs_cpu_backend.cpp`,
     `native/ps2_runtime/include/runtime/gs/gs_frontend.h`, and
     `native/ps2_runtime/src/lib/gs/gs_frontend.cpp`: 512-bit `PageMask`,
-    `TargetSpanCache`/`TexSpanCache`, and cached `GSDrawState` optimizations
-    (formerly `recomp/patches/gs_menu_perf.patch`).
+    `TargetSpanCache`/`TexSpanCache`, cached `GSDrawState` optimizations
+    (formerly `recomp/patches/gs_menu_perf.patch`), and double-precision
+    barycentric `Z` interpolation in `DrawTriangle()`.
+  - `native/ps2_runtime/src/lib/ps2_ipu.cpp`: reset `m_intraMatrix` and
+    `m_nonIntraMatrix` to default `16` on `IPU_CTRL.RST` so stale `SETIQ`
+    matrices do not corrupt subsequent `IDEC` `CT16` texture decodes.
   - `native/ps2_runtime/include/runtime/ps2_memory.h` and
     `native/ps2_runtime/src/lib/ps2_memory.cpp`: `INTC_GS` / W1C `GS_CSR`,
-    `INTC_VIF1` + `VIF1_FBRST.STC` VRAM texture streaming, and DMA/MMIO fixes.
+    `INTC_VIF1` + `VIF1_FBRST.STC` VRAM texture streaming, GS Local-to-Host
+    reverse VIF1 DMA (`DIR=0`, `VIF1_STAT.FDR`), and DMA/MMIO fixes.
   - `native/ps2_runtime/src/lib/ps2_runtime.cpp`: `dispatchGuestBranch` unwind
     epoch tracking across recursive yields (covered by `atv2_runtime_tests`).
   - `native/ps2_runtime/src/lib/ps2_vif1_interpreter.cpp`: SSE4.1
@@ -53,6 +63,9 @@ upstream license.
   - `native/ps2_runtime/src/lib/vu/ps2_vu1_lower.cpp`: read current `vi[is]`
     on `JR`/`JALR` instead of conditional-branch VI delay backup (formerly
     `recomp/patches/vu1_jr_jalr_vi.patch`).
+  - `tools/ps2recomp/src/lib/mmi_translation_helpers.cpp`: compute 8
+    independent signed 16x16->32 lanes in `translatePMULTH`, `translatePMADDH`,
+    and `translatePMSUBH`.
 
 ## CMake FetchContent Dependencies (Downloaded into `build/_deps/`)
 

@@ -138,20 +138,47 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml`,
 - **`SetupThread(stack=-1)` stack placement**: Main thread stack initialization
   must place `sp` above `0x01F80000` (`0x01FFFFF0`) so async callback stacks
   allocated downward from `0x01F80000` don't collide with the main stack.
+- **R5900 software `double` ABI (`$a0` -> `$v0`)**: Because R5900 COP1 is
+  single-precision only, 64-bit `double` arguments pass in GPR `$a0` and return
+  in GPR `$v0`. Do not re-add `cos@0x003684D0`, `fabs@0x003685F8`,
+  `floor@0x00368650`, or `sin@0x00368D18` to `stubs` with FPU-register stubs;
+  they remain lifted guest code (and `native/ps2_runtime/src/lib/Kernel/Stubs/LibC.cpp`
+  uses `$a0` -> `$v0`) so the global `{cos, sin}` lookup table at `0x00498930`
+  and camera FOV math stay exact.
 
 ## Integrated PS2Recomp runtime optimizations
 
 All former standalone patches under `recomp/patches/` are now maintained
-directly in the version-controlled `native/ps2_runtime/` and `native/ps2_iop/`
-trees (see `THIRD_PARTY.md` for the full list):
+directly in the version-controlled `tools/ps2recomp/`, `native/ps2_runtime/`,
+and `native/ps2_iop/` trees (see `THIRD_PARTY.md` for the full list):
 
-- **GS menu performance (`native/ps2_runtime/src/lib/gs/`)**: Adds 512-bit
-  `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache` reuse in
-  `GSCpuBackend`, and cached `GSDrawState` in `GS` to reduce per-primitive
-  overhead.
+- **GS menu performance and Z precision (`native/ps2_runtime/src/lib/gs/`)**:
+  Adds 512-bit `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache`
+  reuse in `GSCpuBackend`, cached `GSDrawState` in `GS`, and double-precision
+  barycentric `Z` deltas in `GSCpuBackend::DrawTriangle()` to prevent 1-LSB
+  holes on constant-depth mirrored UI quads.
 - **VIF1 linear unpack fast path
   (`native/ps2_runtime/src/lib/ps2_vif1_interpreter.cpp`)**: Adds an SSE4.1
   `unpackVif1LinearFast` fast path for common linear VIF1 `UNPACK` formats.
+- **GS Local-to-Host reverse VIF1 DMA and pending `D_STAT` delivery
+  (`native/ps2_runtime/src/lib/ps2_memory.cpp`,
+  `native/ps2_runtime/src/lib/ps2_runtime.cpp`,
+  `native/ps2_runtime/src/lib/Kernel/Syscalls/Interrupt.cpp`)**: Routes `DIR=0`
+  reverse VIF1 DMA through `m_gs.consumeLocalToHostBytes()`, exposes
+  `VIF1_STAT.FDR` (bit 23 of `0x10003C00`), and delivers already-pending
+  `D_STAT.CIS` interrupts when `EnableDmac`/`iEnableDmac` enables a channel.
+- **`IPU_CTRL.RST` quantizer reset and MMI multiply helpers
+  (`native/ps2_runtime/src/lib/ps2_ipu.cpp`,
+  `tools/ps2recomp/src/lib/mmi_translation_helpers.cpp`)**: Resets
+  `m_intraMatrix` and `m_nonIntraMatrix` to default `16` on `IPU_CTRL.RST` so
+  stale `SETIQ` matrices from boot videos do not corrupt later `CT16` skybox
+  and terrain textures, and computes 8 independent signed 16x16->32 lanes in
+  `translatePMULTH`, `translatePMADDH`, and `translatePMSUBH`.
+- **Recursive guest-branch unwind tracking
+  (`native/ps2_runtime/src/lib/ps2_runtime.cpp`)**: Tracks
+  `g_guestBranchUnwindEpoch` across `dispatchGuestBranch()` checkpoint yields
+  and non-fallthrough returns so outer frames unwind cleanly instead of
+  mistaking recursive yields for implicit stub returns.
 - **VU1 `JR`/`JALR` immediate VI read
   (`native/ps2_runtime/src/lib/vu/ps2_vu1_lower.cpp`)**: Reads the current
   `vi[is]` register directly rather than the 1-cycle conditional-branch VI
