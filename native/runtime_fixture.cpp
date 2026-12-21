@@ -1,11 +1,14 @@
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "ps2_stubs.h"
 #include "runtime/ee_scheduler.h"
 
 namespace {
@@ -93,11 +96,58 @@ void test_r5900_cvt_w_s_saturation() {
   expect_eq_i32(ps2_cvt_w_s(-42.9f), -42, "negative float truncates toward 0");
 }
 
+void set_gpr_double(R5900Context* ctx, int reg, double value) {
+  const uint64_t bits = std::bit_cast<uint64_t>(value);
+  ctx->r[reg] = _mm_set_epi64x(0, static_cast<int64_t>(bits));
+}
+
+double get_gpr_double(const R5900Context* ctx, int reg) {
+  uint64_t bits = 0u;
+  std::memcpy(&bits, &ctx->r[reg], sizeof(bits));
+  return std::bit_cast<double>(bits);
+}
+
+void expect_near_f64(double actual, double expected, double tol,
+                     const char* msg) {
+  if (std::fabs(actual - expected) <= tol) return;
+  std::fprintf(stderr, "FAIL: %s (got %.15g, expected %.15g)\n", msg, actual,
+               expected);
+  ++g_failures;
+}
+
+// On R5900, COP1 is single-precision only; double libm stubs use $a0 -> $v0.
+void test_r5900_double_libm_stub_abi() {
+  R5900Context ctx{};
+  ctx.f[12] = 999.0f;  // Must be ignored by double-precision stubs.
+
+  constexpr double kAngle = 0.5;
+  set_gpr_double(&ctx, 4, kAngle);
+  ps2_stubs::sin(nullptr, &ctx, nullptr);
+  expect_near_f64(get_gpr_double(&ctx, 2), std::sin(kAngle), 1e-15,
+                  "ps2_stubs::sin reads $a0 and writes $v0");
+
+  set_gpr_double(&ctx, 4, kAngle);
+  ps2_stubs::cos(nullptr, &ctx, nullptr);
+  expect_near_f64(get_gpr_double(&ctx, 2), std::cos(kAngle), 1e-15,
+                  "ps2_stubs::cos reads $a0 and writes $v0");
+
+  set_gpr_double(&ctx, 4, -3.25);
+  ps2_stubs::floor(nullptr, &ctx, nullptr);
+  expect_near_f64(get_gpr_double(&ctx, 2), -4.0, 0.0,
+                  "ps2_stubs::floor reads $a0 and writes $v0");
+
+  set_gpr_double(&ctx, 4, -7.5);
+  ps2_stubs::fabs(nullptr, &ctx, nullptr);
+  expect_near_f64(get_gpr_double(&ctx, 2), 7.5, 0.0,
+                  "ps2_stubs::fabs reads $a0 and writes $v0");
+}
+
 }  // namespace
 
 int main() {
   test_recursive_branch_checkpoint_yield();
   test_r5900_cvt_w_s_saturation();
+  test_r5900_double_libm_stub_abi();
   if (g_failures != 0) {
     std::fprintf(stderr, "atv2_runtime_tests: %d failure(s)\n", g_failures);
     return 1;

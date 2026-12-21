@@ -6,6 +6,30 @@ namespace ps2_stubs
 {
     namespace
     {
+        double readDoubleGpr(const R5900Context *ctx, int reg)
+        {
+            if (!ctx || reg <= 0 || reg > 31)
+            {
+                return 0.0;
+            }
+            uint64_t bits = 0u;
+            std::memcpy(&bits, &ctx->r[reg], sizeof(bits));
+            double value = 0.0;
+            std::memcpy(&value, &bits, sizeof(value));
+            return value;
+        }
+
+        void writeDoubleReturn(R5900Context *ctx, double value)
+        {
+            if (!ctx)
+            {
+                return;
+            }
+            uint64_t bits = 0u;
+            std::memcpy(&bits, &value, sizeof(bits));
+            setReturnU64(ctx, bits);
+        }
+
         uint32_t sanitizeMemTransferSize(uint32_t size, const char *op)
         {
             constexpr uint32_t kMaxTransfer = PS2_RAM_SIZE;
@@ -955,8 +979,8 @@ namespace ps2_stubs
 
     void sin(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        float arg = ctx->f[12];
-        ctx->f[0] = ::sinf(arg);
+        // On R5900, COP1 is single-precision only; double is passed in $a0 and returned in $v0.
+        writeDoubleReturn(ctx, std::sin(readDoubleGpr(ctx, 4)));
     }
 
     void __kernel_sinf(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -969,8 +993,8 @@ namespace ps2_stubs
 
     void cos(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        float arg = ctx->f[12];
-        ctx->f[0] = ::cosf(arg);
+        // On R5900, COP1 is single-precision only; double is passed in $a0 and returned in $v0.
+        writeDoubleReturn(ctx, std::cos(readDoubleGpr(ctx, 4)));
     }
 
     void __kernel_cosf(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -1049,14 +1073,14 @@ namespace ps2_stubs
 
     void floor(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        float arg = ctx->f[12];
-        ctx->f[0] = ::floorf(arg);
+        // On R5900, COP1 is single-precision only; double is passed in $a0 and returned in $v0.
+        writeDoubleReturn(ctx, std::floor(readDoubleGpr(ctx, 4)));
     }
 
     void fabs(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        float arg = ctx->f[12];
-        ctx->f[0] = ::fabsf(arg);
+        // On R5900, COP1 is single-precision only; double is passed in $a0 and returned in $v0.
+        writeDoubleReturn(ctx, std::fabs(readDoubleGpr(ctx, 4)));
     }
     void abs(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
