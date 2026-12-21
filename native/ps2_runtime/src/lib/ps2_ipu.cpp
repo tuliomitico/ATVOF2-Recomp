@@ -335,12 +335,10 @@ void Ps2Ipu::writeRegister(uint32_t address, uint32_t value)
     case kRegCtrl:
         if ((value & kCtrlRst) != 0u)
         {
-            const std::array<uint8_t, 64> intra = m_intraMatrix;
-            const std::array<uint8_t, 64> nonIntra = m_nonIntraMatrix;
+            // Reset quantizer matrices to the default 16s alongside FIFOs/decoder state so
+            // stale matrices loaded by an earlier MPEG stream do not corrupt subsequent IPU
+            // IDEC texture decodes (e.g. ATV2 sub_00179190 never reissues SETIQ).
             reset();
-            // Reset clears the FIFOs and decoder state; the quantiser matrices are left as loaded.
-            m_intraMatrix = intra;
-            m_nonIntraMatrix = nonIntra;
         }
         m_ctrl = value & kCtrlWritable;
         break;
