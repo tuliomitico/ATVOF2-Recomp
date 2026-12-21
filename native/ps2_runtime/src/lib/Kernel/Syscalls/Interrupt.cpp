@@ -18,9 +18,24 @@ namespace ps2_syscalls
                              bool dmac,
                              bool enabled)
         {
+            const uint32_t cause = getRegU32(ctx, 4);
             setReturnS32(ctx,
                          scheduler(rdram, ctx, runtime)
-                             .setIrqCauseEnabled(dmac, getRegU32(ctx, 4), enabled));
+                             .setIrqCauseEnabled(dmac, cause, enabled));
+            if (dmac && cause < 10u)
+            {
+                constexpr uint32_t kDStat = 0x1000E010u;
+                const uint32_t dstat = runtime->memory().readIORegister(kDStat);
+                const bool maskBitSet = ((dstat >> (16u + cause)) & 0x1u) != 0u;
+                if (maskBitSet != enabled)
+                {
+                    runtime->memory().writeIORegister(kDStat, 1u << (16u + cause));
+                }
+                if (enabled && ((dstat & (1u << cause)) != 0u))
+                {
+                    dispatchDmacHandlersForCause(rdram, runtime, cause);
+                }
+            }
         }
 
         void addHandler(uint8_t *rdram,
@@ -67,7 +82,11 @@ namespace ps2_syscalls
 
     void dispatchDmacHandlersForCause(uint8_t *, PS2Runtime *runtime, uint32_t cause)
     {
-        runtime->eeScheduler().dispatchIrq(true, cause);
+        if (runtime->eeScheduler().dispatchIrq(true, cause) && cause < 10u)
+        {
+            // Acknowledge D_STAT.CIS (W1C) once DMAC handlers are dispatched for this cause.
+            runtime->memory().writeIORegister(0x1000E010u, 1u << cause);
+        }
     }
 
     uint64_t GetCurrentVSyncTick(PS2Runtime *runtime)
