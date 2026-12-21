@@ -47,9 +47,15 @@ class TestParityBoot(unittest.TestCase):
         self.assertTrue(TOML_PATH.is_file())
         toml_text = TOML_PATH.read_text(encoding="utf-8")
         self.assertIn("skip = [", toml_text)
-        self.assertNotIn(
-            "0x0036E7A0", toml_text.split("skip = [")[0].split("stubs = [")[-1]
-        )
+        stubs_block = toml_text.split("skip = [")[0].split("stubs = [")[-1]
+        for lifted_addr in (
+            "0x003684D0",  # cos (double GPR ABI)
+            "0x003685F8",  # fabs (double GPR ABI)
+            "0x00368650",  # floor (double GPR ABI)
+            "0x00368D18",  # sin (double GPR ABI)
+            "0x0036E7A0",  # guest PRNG (updates _rand_next in RDRAM)
+        ):
+            self.assertNotIn(lifted_addr, stubs_block)
 
     def test_post_lift_idempotent_when_generated_present(self) -> None:
         gen_dir = REPO_ROOT / "generated" / "ps2recomp"
