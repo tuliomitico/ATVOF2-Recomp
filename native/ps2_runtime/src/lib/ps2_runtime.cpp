@@ -800,6 +800,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                     }
                                     return m_eeScheduler->dispatchIrq(false, 5u);
                                 });
+    m_memory.setGsLocalToHostCallback([this](uint8_t *dst, uint32_t maxBytes) -> uint32_t
+                                      { return m_gs.consumeLocalToHostBytes(dst, maxBytes); });
     resetIop();
     m_vu0.reset();
     m_vu1.reset();

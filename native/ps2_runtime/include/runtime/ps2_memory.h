@@ -335,6 +335,8 @@ public:
     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
     using Vif1IrqCallback = std::function<bool()>;
     void setVif1IrqCallback(Vif1IrqCallback cb) { m_vif1IrqCallback = std::move(cb); }
+    using GsLocalToHostCallback = std::function<uint32_t(uint8_t *dst, uint32_t maxBytes)>;
+    void setGsLocalToHostCallback(GsLocalToHostCallback cb) { m_gsLocalToHostCallback = std::move(cb); }
 
     uint8_t *getVU1Code() { return m_vu1Code; }
     const uint8_t *getVU1Code() const { return m_vu1Code; }
@@ -359,6 +361,7 @@ public:
     void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
     void resumeStalledVif1();
     void completeVif1DmaTransfer();
+    void processReverseVif1Dma(uint32_t madr, uint32_t qwc);
     void processPendingTransfers();
     std::vector<uint32_t> consumeCompletedDmacCauses();
 
@@ -418,6 +421,7 @@ public:
     Vu1MscalCallback m_vu1MscalCallback;
     Vu1MscntCallback m_vu1MscntCallback;
     Vif1IrqCallback m_vif1IrqCallback;
+    GsLocalToHostCallback m_gsLocalToHostCallback;
 
     uint8_t *m_vu0Code = nullptr;
     uint8_t *m_vu0Data = nullptr;

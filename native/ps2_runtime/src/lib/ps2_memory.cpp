@@ -1259,6 +1259,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
         switch (address)
         {
+        case 0x10003C00u:     // VIF1_STAT (CPU can toggle FDR direction bit 23)
+        {
+            constexpr uint32_t kVif1StatFdrMask = 1u << 23;
+            vif1_regs.stat = (vif1_regs.stat & ~kVif1StatFdrMask) | (value & kVif1StatFdrMask);
+            break;
+        }
         case 0x10003C10u:     // VIF1_FBRST
             if (value & 0x1u) // RST
             {
@@ -1378,6 +1384,14 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
 
                 uint32_t chcr = value;
                 uint32_t mode = (chcr >> 2) & 0x3;
+
+                if (channelBase == 0x10009000u && mode == 0u && (chcr & 0x1u) == 0u && qwc > 0u)
+                {
+                    // Reverse VIF1 DMA (DIR=0, GS Local-to-Host readback) must not feed
+                    // destination EE RAM bytes into processVIF1Data().
+                    processReverseVif1Dma(madr, qwc);
+                    return true;
+                }
 
                 if (mode == 0 && qwc > 0)
                 {
@@ -2038,6 +2052,57 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
         dstat &= ~(1u << 31u);
     m_ioRegisters[kDStat] = dstat;
     queueCompletedDmacCause(cause);
+}
+
+void PS2Memory::processReverseVif1Dma(uint32_t madr, uint32_t qwc)
+{
+    static constexpr uint32_t VIF1_CHANNEL = 0x10009000u;
+    const uint64_t totalBytes64 = static_cast<uint64_t>(qwc) * 16ull;
+    uint32_t bytesLeft = (totalBytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(totalBytes64);
+    const bool scratch = isScratchpad(madr);
+    uint8_t *dstBase = scratch ? m_scratchpad : m_rdram;
+    const uint32_t maxSize = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+
+    uint32_t dstPhys = 0u;
+    try
+    {
+        dstPhys = translateAddress(madr);
+    }
+    catch (const std::exception &)
+    {
+        completeVif1DmaTransfer();
+        return;
+    }
+
+    uint32_t transferred = 0u;
+    while (bytesLeft > 0u && dstBase != nullptr)
+    {
+        if (dstPhys >= maxSize)
+            dstPhys = 0u;
+        const uint32_t chunk = std::min(bytesLeft, maxSize - dstPhys);
+        if (chunk == 0u)
+            break;
+
+        const uint32_t got = m_gsLocalToHostCallback
+                                 ? m_gsLocalToHostCallback(dstBase + dstPhys, chunk)
+                                 : 0u;
+        if (got < chunk)
+        {
+            std::memset(dstBase + dstPhys + got, 0, chunk - got);
+        }
+        if (!scratch)
+        {
+            markModified(dstPhys, chunk);
+        }
+
+        dstPhys += chunk;
+        transferred += chunk;
+        bytesLeft -= chunk;
+    }
+
+    m_ioRegisters[VIF1_CHANNEL + 0x10u] = (madr + transferred) & 0x7FFFFFF0u;
+    m_ioRegisters[VIF1_CHANNEL + 0x20u] = 0u;
+    completeVif1DmaTransfer();
 }
 
 void PS2Memory::completeVif1DmaTransfer()
