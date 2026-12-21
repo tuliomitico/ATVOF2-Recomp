@@ -46,6 +46,12 @@ EXCLUDED_REL_PATHS = {
     "tools/oracle/libretro_minimal.h",
 }
 
+EXCLUDED_REL_PREFIXES = (
+    "native/ps2_runtime/",
+    "native/ps2_iop/",
+    "tools/ps2recomp/",
+)
+
 RULE_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
     (
         "NO_WALL_CLOCK",
@@ -107,6 +113,8 @@ RULE_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
 def _is_excluded(rel_path: Path) -> bool:
     rel_str = rel_path.as_posix()
     if rel_str in EXCLUDED_REL_PATHS:
+        return True
+    if rel_str.startswith(EXCLUDED_REL_PREFIXES):
         return True
     for part in rel_path.parts[:-1]:
         if part in EXCLUDED_DIRS:

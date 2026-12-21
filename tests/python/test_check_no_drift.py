@@ -73,6 +73,20 @@ class CheckNoDriftTests(unittest.TestCase):
         )
         self.assertEqual(violations, [])
 
+    def test_excludes_vendored_ps2recomp_trees(self) -> None:
+        violations = self._scan_single(
+            "native/ps2_runtime/src/lib/ps2_runtime.cpp",
+            "auto t = std::chrono::steady_clock::now();\n",
+        )
+        self.assertEqual(violations, [])
+        atv2_violations = self._scan_single(
+            "native/runtime/custom.cpp",
+            "auto t = std::chrono::steady_clock::now();\n",
+        )
+        self.assertTrue(
+            any("[NO_WALL_CLOCK]" in v for v in atv2_violations)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

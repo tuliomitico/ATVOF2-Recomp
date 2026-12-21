@@ -1,4 +1,4 @@
-# Generated, third-party, build, and disc extraction directories
+# Generated, third-party, vendored upstream, build, and disc extraction directories
 .venv/**
 assets/**
 build/**
@@ -7,10 +7,13 @@ extracted/**
 generated/**
 mc0/**
 mc1/**
+native/ps2_iop/**
+native/ps2_runtime/**
 private/**
 roms/**
 third_party/**
 tools/oracle/build/**
+tools/ps2recomp/**
 
 # External/minimal headers, non-C++ shaders, and Python files
 tools/oracle/libretro_minimal.h
