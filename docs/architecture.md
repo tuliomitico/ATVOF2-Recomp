@@ -35,34 +35,35 @@ bounds, global pointers, and struct layouts.
 
 In `native/game_main.cpp`, `run_play_mode()` initializes `PS2Runtime`, loads
 the guest ELF, applies `cdRoot`, `hostRoot`, `mcRoot`, and `cdImage` paths
-immediately after `loadELF()`, and installs five runtime override layers:
+immediately after `loadELF()`, and installs one ATV2-specific guard:
 
 - **Guest `malloc` guard (`atv2_play_malloc_hle` at `0x0036BD98`)**: Prevents
   large allocations (`size > 0x01000000`) from colliding with the
   `0x00080000`-byte libc headroom below the runtime heap limit.
-- **MPEG movie audio and video overrides (`native/runtime/mpeg_audio_demux.cpp`)**:
-  Replaces `sceMpegInit`, `sceMpegCreate`, `sceMpegAddStrCallback`,
-  `sceMpegDemuxPssRing`, `sceMpegIsEnd`, and `sceMpegReset` so `private_stream_1`
-  (`0xBD`) audio callbacks run synchronously with ring-buffer backpressure and
-  MPEG Program End (`0xB9`) finalizes stream EOF. It also wraps GIF `A+D`
-  `TEST_1`/`TEST_2` emission (`0x001874C0`) to normalize `ZTE=0` (`0x1001`) to
-  `ZTE=1 | ZTST=ALWAYS` so `.PSS` movie frames render visibly.
-- **`PS2SOUND.IRX` overrides (`native/runtime/ps2sound_overrides.cpp`)**:
-  Patches all 13 `WaitEventFlag(gEventFlag, 0, 0, &res)` sites in IOP RAM to
-  return `KE_EVF_ILPAT` (`-423`), preventing `SoundEntry`/`StreamEntry` thread
-  deadlocks, and wraps EE RPC senders (`0x002F0150` Normal, `0x002F01F0` Batch)
-  to translate EE pseudo-LBNs into `IopCdvd` virtual-ISO or ISO9660 sector LBNs.
-- **Fast VU1 interpreter and JIT (`native/runtime/vu1_fast.cpp`,
-  `native/runtime/vu1_jit.cpp`)**: Replaces `PS2Runtime`'s default VU1
-  MSCAL/MSCNT callbacks with the cycle- and bit-exact `FastVU1Interpreter` and
-  SSE4.1 `VU1BlockJit`, adding per-PC decode caching, dead-flag detection,
-  direct block tail-chaining, and active-XGKICK batching.
-- **GS menu optimizations (`native/runtime/gs_menu_opt.cpp`)**: Installs
-  `FastAsyncGSBackend` over `GSCpuBackend` to unblock depth-free `AFAIL=FB_ONLY`
-  Z-alias sprite draws, track dirty VRAM pages lazily across `TEXFLUSH` calls,
-  cull degenerate or offscreen primitives, and hoist `PSMCT32`/`PSMT8`/`PSMT4`
-  uploads. It reads `PS2X_GS_ASYNC` (`0` = synchronous, async by default), then
-  forces `PS2X_GS_ASYNC=0` so `PS2Runtime::run()` keeps the custom backend.
+
+The former pre-vendoring runtime overrides are now integrated directly into
+`native/ps2_runtime/`, `native/ps2_iop/`, and `recomp/atv2_scus_972_11.toml`:
+
+- **MPEG audio backpressure and EOF (`native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`, `sceMpegIsEnd@0x003584B0` stub)**:
+  Fixes `kMpegStrPCM`/`kMpegStrADPCM` constants (`2`/`3`), dispatches
+  `private_stream_1` (`0xBD`) audio callbacks synchronously on a scratch frame
+  below `$sp` with packet-boundary backpressure, and finalizes stream EOF on
+  MPEG Program End (`0xB9`).
+- **GS `TEST.ZTE` support (`native/ps2_runtime/src/lib/gs/gs_cpu_backend.cpp`)**:
+  Honors `TEST.ZTE` (bit 16) in `MakePixelPipeline()` so `ZTE=0` (`0x1001`)
+  disables depth testing and renders `.PSS` movie frames visibly.
+- **IOP `WaitEventFlag` & shared EE/IOP LBN resolution (`native/ps2_iop/src/emulator/core/iop_kernel.cpp`, `native/ps2_runtime/src/lib/iso_lbn_map.cpp`, `Helpers/Support.h`)**:
+  Returns `KE_EVF_ILPAT` (`-423`) without blocking when
+  `WaitEventFlag`/`PollEventFlag` is called with `bits == 0`, and resolves real
+  ISO9660 or `IopCdvd` virtual-ISO LBNs directly in `registerCdFile()`.
+- **Fast VU1 interpreter and JIT (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`)**:
+  Integrated into `PS2Runtime` as the default VU1 backend (`PS2X_VU1_FAST=0`
+  falls back to the reference `VU1Interpreter`).
+- **Fast async GS backend (`native/ps2_runtime/src/lib/gs/gs_fast_async_backend.cpp`)**:
+  Constructed directly in `PS2Runtime::run()` (`PS2X_GS_ASYNC=0` runs it
+  synchronously) with lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias
+  unblocking, degenerate/offscreen primitive culling, and scanline-hoisted
+  `PSMCT32`/`PSMT8`/`PSMT4` uploads.
 
 During boot, the guest program performs the following sequence:
 

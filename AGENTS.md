@@ -92,15 +92,15 @@ cmake --build build
 
 - **Two runtime layers share `atv2_generated`**:
 
-  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`) + `native/ps2_iop` (`ps2_iop`) + `raylib`, layered with ATV2 runtime overrides installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
+  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with integrated `FastAsyncGSBackend`, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.
 
-- **`PS2X_GS_ASYNC` override quirk**: `native/runtime/gs_menu_opt.cpp` reads `PS2X_GS_ASYNC` (`0` = sync, default async) to configure `FastAsyncGSBackend`, then forces `setenv("PS2X_GS_ASYNC", "0", 1)` so `PS2Runtime::run()` does not overwrite the custom raster backend.
+- **Runtime env toggles**: `PS2X_GS_ASYNC=0` runs `FastAsyncGSBackend` synchronously (default async); `PS2X_VU1_FAST=0` falls back from `FastVU1Interpreter`/`VU1BlockJit` to reference `VU1Interpreter`.
 
 - **Build quirks (`native/CMakeLists.txt`)**:
 
   - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O1`; `atv2_recomp` links `-flto=auto` and uses `$<LINK_GROUP:RESCAN,atv2_generated,ps2_runtime>` to satisfy static circular symbol resolution.
-  - `ps2_runtime`, `ps2_iop`, `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_menu_opt.cpp` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
+  - `ps2_runtime` (including `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_fast_async_backend.cpp`) and `ps2_iop` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
   - Keep `ATV2_STRICT_FLAGS` (`-fno-strict-aliasing -fno-fast-math -ffp-contract=off -frounding-math -fno-associative-math -fno-reciprocal-math -mfpmath=sse -msse4.1`) on all native targets to match R5900 FP semantics.
 
 ## Determinism & Drift Audit (`scripts/check_no_drift.py`)

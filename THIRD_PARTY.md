@@ -10,10 +10,10 @@ upstream license.
 ### PS2Recomp (`ran-j/PS2Recomp`)
 
 - **Upstream**: https://github.com/ran-j/PS2Recomp (`main` branch)
-- **Pinned base commit**: [`5f8756a3235ad42240f96558f4bbf2a44e8b9997`](https://github.com/ran-j/PS2Recomp/commit/5f8756a3235ad42240f96558f4bbf2a44e8b9997)
-  - **Date**: `2026-12-20 21:11:10 +0800`
-  - **Subject**: `Sign-extend the guest fseek offset before converting to host long (#489)`
-  - **Check newer upstream commits**: https://github.com/ran-j/PS2Recomp/compare/5f8756a3235ad42240f96558f4bbf2a44e8b9997...main
+- **Pinned base commit**: [`d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9`](https://github.com/ran-j/PS2Recomp/commit/d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9)
+  - **Date**: `2026-12-22 16:21:56 +0100`
+  - **Subject**: `IOP kernel: ReleaseWaitThread makes the wait return KE_RELEASE_WAIT (#461)`
+  - **Check newer upstream commits**: https://github.com/ran-j/PS2Recomp/compare/d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9...main
 - **License**: GNU General Public License v3.0 — see
   [licenses/PS2Recomp-GPL-3.0.txt](licenses/PS2Recomp-GPL-3.0.txt)
 - **Repository locations**:
@@ -25,6 +25,34 @@ upstream license.
   - `native/ps2_iop/` — IOP emulator, module loader, and SIF RPC services
     (from `ps2xIOP`)
 - **ATV2 modifications integrated directly into the vendored trees**:
+  - `native/ps2_iop/src/emulator/core/iop_kernel.cpp`: return `KE_EVF_ILPAT`
+    (`-423`) without blocking when `WaitEventFlag`/`PollEventFlag` is called
+    with `bits == 0` (matching Sony `IOPRP255.IMG` `THREADMAN`; replaces the
+    former `PS2SOUND.IRX` RAM patch).
+  - `native/ps2_runtime/include/runtime/iso_lbn_map.h`,
+    `native/ps2_runtime/src/lib/iso_lbn_map.cpp`, and
+    `native/ps2_runtime/src/lib/Kernel/Stubs/Helpers/Support.h`: resolve real
+    ISO9660 or `IopCdvd` virtual-ISO LBNs directly in `registerCdFile()` so EE
+    and IOP agree on sector numbering without SIF RPC LBN translation.
+  - `native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`: fix `kMpegStrPCM` (`2`)
+    / `kMpegStrADPCM` (`3`) constants, dispatch PCM/ADPCM stream callbacks
+    synchronously on a scratch frame with packet-boundary backpressure (no
+    `EeDispatcherTransfer` exceptions or byte drops), and finalize stream EOF
+    on MPEG Program End (`0xB9`).
+  - `native/ps2_runtime/include/runtime/gs/gs_fast_async_backend.h`,
+    `native/ps2_runtime/src/lib/gs/gs_fast_async_backend.cpp`, and
+    `native/ps2_runtime/src/lib/ps2_runtime.cpp`: integrate
+    `FastAsyncGSBackend` directly into `PS2Runtime::run()` (no
+    `setenv("PS2X_GS_ASYNC", "0", 1)` override).
+  - `native/ps2_runtime/include/runtime/vu/vu1_{fast,fast_math,fast_usage,jit}.h`,
+    `native/ps2_runtime/src/lib/vu/vu1_{fast,jit}.cpp`,
+    `native/ps2_runtime/include/ps2_runtime.h`, and
+    `native/ps2_runtime/src/lib/ps2_runtime.cpp`: integrate
+    `FastVU1Interpreter` and SSE4.1 `VU1BlockJit` directly into `PS2Runtime`
+    (`PS2X_VU1_FAST=0` falls back to reference `VU1Interpreter`).
+  - `native/ps2_runtime/src/lib/gs/gs_cpu_backend.cpp`: respect `TEST.ZTE`
+    (bit 16) in `MakePixelPipeline()` so `ZTE=0` disables depth testing (fixes
+    `TEST_1=0x1001` `.PSS` movie frames without wrapping GIF emitters).
   - `native/ps2_iop/src/emulator/iop_emulator.cpp`: terminate threads and
     remove RPC servers belonging to non-resident IRX modules (prevents
     `USBD.IRX` busy-spin starvation of `KEYBD.IRX`).

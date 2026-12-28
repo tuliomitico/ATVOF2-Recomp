@@ -90,8 +90,10 @@ Run the game with the following command:
 ./build/atv2_recomp --play --iso "/path/to/ATV Offroad Fury 2 (USA) (v2.00).iso"
 ```
 
-Play mode enables the asynchronous `FastAsyncGSBackend` rasterizer by default.
-Set `PS2X_GS_ASYNC=0` in the environment to force synchronous GS rasterization.
+Play mode enables the asynchronous `FastAsyncGSBackend` rasterizer and
+`FastVU1Interpreter` / `VU1BlockJit` backend by default. Set `PS2X_GS_ASYNC=0`
+to run GS rasterization synchronously, or set `PS2X_VU1_FAST=0` to fall back to
+the reference `VU1Interpreter`.
 
 ### Play mode flags
 
