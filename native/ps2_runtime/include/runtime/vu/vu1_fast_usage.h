@@ -5,9 +5,9 @@
 
 #include <cstdint>
 
-#include "runtime/vu1_fast_math.hpp"
+#include "runtime/vu/vu1_fast_math.h"
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 namespace {
 
 struct TempUsage {
@@ -436,4 +436,4 @@ TempUsage decode_lower_usage(uint32_t lower) {
 }
 
 }  // namespace
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1

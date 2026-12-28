@@ -9,7 +9,7 @@
 
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_vu1.h"
-#include "runtime/vu1_fast.hpp"
+#include "runtime/vu/vu1_fast.h"
 
 namespace {
 
@@ -129,7 +129,7 @@ ParityResult run_parity(const char* name, const VuProgram& prog,
   GS gs_ref;
   GS gs_fast;
   VU1Interpreter ref_vu(VU1Interpreter::Unit::VU1);
-  atv2::runtime::FastVU1Interpreter fast_vu;
+  ps2_vu1::FastVU1Interpreter fast_vu;
 
   ref_vu.execute(code_ref.data(), kCodeSize, data_ref.data(), kDataSize, gs_ref,
                  nullptr, 0u, top, itop, max_cycles);
@@ -374,8 +374,8 @@ ParityResult test_efu_ersqrt_jit_vs_interp() {
   p_interp.emit(kUpperNop, enc_lower_imm15(0x16, 1, 0, 0x0FFFu));
 
   GS gs_jit, gs_interp;
-  atv2::runtime::FastVU1Interpreter vu_jit;
-  atv2::runtime::FastVU1Interpreter vu_interp;
+  ps2_vu1::FastVU1Interpreter vu_jit;
+  ps2_vu1::FastVU1Interpreter vu_interp;
   vu_jit.execute(p_jit.code.data(), kCodeSize, p_jit.data.data(), kDataSize,
                  gs_jit, nullptr, 0u, 0u, 0u, 65536u);
   vu_interp.execute(p_interp.code.data(), kCodeSize, p_interp.data.data(),
@@ -534,7 +534,7 @@ ParityResult test_jr_jalr_immediate_vi_write() {
   std::array<uint8_t, kCodeSize> code = p.code;
   std::array<uint8_t, kDataSize> data = p.data;
   GS gs;
-  atv2::runtime::FastVU1Interpreter fast_vu;
+  ps2_vu1::FastVU1Interpreter fast_vu;
   fast_vu.execute(code.data(), kCodeSize, data.data(), kDataSize, gs, nullptr,
                   0u, 0x12u, 0x34u, 65536u);
   const VU1State& st = fast_vu.state();

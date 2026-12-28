@@ -6,7 +6,7 @@
 
 struct VU1State;
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 
 class FastVU1Interpreter;
 
@@ -148,4 +148,4 @@ class VU1BlockJit {
                               uint32_t code_size);
 };
 
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1

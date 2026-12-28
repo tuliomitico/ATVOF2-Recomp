@@ -5,7 +5,8 @@
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
-#include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_fast_async_backend.h"
+#include "runtime/vu/vu1_fast.h"
 #include "runtime/ee_scheduler.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
@@ -588,6 +589,11 @@ PS2Runtime::PS2Runtime()
     m_guestHeapConfigured = false;
     m_asyncCallbackStackFloor = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
     m_asyncCallbackStackTop = PS2_RAM_SIZE;
+    const char *fastVu1Setting = std::getenv("PS2X_VU1_FAST");
+    if (!fastVu1Setting || fastVu1Setting[0] != '0')
+    {
+        m_fastVu1 = std::make_unique<ps2_vu1::FastVU1Interpreter>();
+    }
 }
 
 void PS2Runtime::setDebugUiCallbacks(DebugUiCallback initCallback,
@@ -763,17 +769,34 @@ bool PS2Runtime::syncCoreSubsystems()
                                      {
                                          cpuContext = &m_cpuContext;
                                      }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
+                                     const bool dBit = (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+                                     const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+                                     bool stoppedByD = false;
+                                     bool stoppedByT = false;
+                                     if (m_fastVu1)
+                                     {
+                                         m_fastVu1->state().dBitEnabled = dBit;
+                                         m_fastVu1->state().tBitEnabled = tBit;
+                                         m_fastVu1->execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                            m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                            m_gs, &m_memory, startPC, top, itop, 65536u);
+                                         stoppedByD = m_fastVu1->state().stoppedByD;
+                                         stoppedByT = m_fastVu1->state().stoppedByT;
+                                     }
+                                     else
+                                     {
+                                         m_vu1.state().dBitEnabled = dBit;
+                                         m_vu1.state().tBitEnabled = tBit;
+                                         m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                       m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                       m_gs, &m_memory, startPC, top, itop, 65536);
+                                         stoppedByD = m_vu1.state().stoppedByD;
+                                         stoppedByT = m_vu1.state().stoppedByT;
+                                     }
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+                                         (stoppedByD ? 0x0200u : 0u) |
+                                         (stoppedByT ? 0x0400u : 0u); });
     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
                                  {
                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
@@ -781,17 +804,34 @@ bool PS2Runtime::syncCoreSubsystems()
                                      {
                                          cpuContext = &m_cpuContext;
                                      }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                  m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                  m_gs, &m_memory, top, itop, 65536);
+                                     const bool dBit = (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+                                     const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+                                     bool stoppedByD = false;
+                                     bool stoppedByT = false;
+                                     if (m_fastVu1)
+                                     {
+                                         m_fastVu1->state().dBitEnabled = dBit;
+                                         m_fastVu1->state().tBitEnabled = tBit;
+                                         m_fastVu1->resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                           m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                           m_gs, &m_memory, top, itop, 65536u);
+                                         stoppedByD = m_fastVu1->state().stoppedByD;
+                                         stoppedByT = m_fastVu1->state().stoppedByT;
+                                     }
+                                     else
+                                     {
+                                         m_vu1.state().dBitEnabled = dBit;
+                                         m_vu1.state().tBitEnabled = tBit;
+                                         m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                      m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                      m_gs, &m_memory, top, itop, 65536);
+                                         stoppedByD = m_vu1.state().stoppedByD;
+                                         stoppedByT = m_vu1.state().stoppedByT;
+                                     }
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+                                         (stoppedByD ? 0x0200u : 0u) |
+                                         (stoppedByT ? 0x0400u : 0u); });
     m_memory.setVif1IrqCallback([this]() -> bool
                                 {
                                     if (!m_eeScheduler)
@@ -805,6 +845,10 @@ bool PS2Runtime::syncCoreSubsystems()
     resetIop();
     m_vu0.reset();
     m_vu1.reset();
+    if (m_fastVu1)
+    {
+        m_fastVu1->reset();
+    }
 
     m_boundRdram = rdram;
     m_boundGSVram = gsVram;
@@ -2508,17 +2552,11 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
-    // Rasterize on a GS thread so the EE keeps running while primitives are drawn; PS2X_GS_ASYNC=0 keeps
-    // drawing on the game thread.
+    // Use the optimized GS raster backend directly; PS2X_GS_ASYNC=0 keeps drawing on the game thread.
     {
         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
-        if (!asyncSetting || asyncSetting[0] != '0')
-        {
-            auto backend = std::make_unique<GSCpuBackend>();
-            backend->SetAsync(true);
-            backend->SetDisplayRegisters(&m_memory.gs());
-            m_gs.setRasterBackend(std::move(backend));
-        }
+        const bool wantAsync = (!asyncSetting || asyncSetting[0] != '0');
+        m_gs.setRasterBackend(createFastAsyncGSBackend(&m_memory.gs(), wantAsync));
     }
 
     std::thread gameThread([&]()

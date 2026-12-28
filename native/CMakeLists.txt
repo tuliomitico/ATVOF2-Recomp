@@ -98,20 +98,8 @@ if(ATV2_GENERATED_SOURCES)
     # Main headless lockstep + runtime executable
     add_executable(atv2_recomp
         game_main.cpp
-        runtime/gs_menu_opt.cpp
         runtime/lockstep_verify.cpp
-        runtime/mpeg_audio_demux.cpp
-        runtime/iso_lbn_map.cpp
-        runtime/ps2sound_overrides.cpp
         runtime/r5900_interpreter.cpp
-        runtime/vu1_fast.cpp
-        runtime/vu1_jit.cpp
-    )
-    set_source_files_properties(
-        runtime/vu1_fast.cpp
-        runtime/vu1_jit.cpp
-        runtime/gs_menu_opt.cpp
-        PROPERTIES COMPILE_OPTIONS "-O3"
     )
     add_dependencies(atv2_recomp atv2_shaders)
     target_include_directories(atv2_recomp PRIVATE ${ATV2_COMMON_INCLUDES} ${FFMPEG_INCLUDE_DIRS})
@@ -157,8 +145,6 @@ target_link_libraries(atv2_subsystem_tests PRIVATE
 add_executable(atv2_vu1_tests
     vu1_fixture.cpp
     test_function_table.cpp
-    runtime/vu1_fast.cpp
-    runtime/vu1_jit.cpp
 )
 target_include_directories(atv2_vu1_tests PRIVATE ${ATV2_COMMON_INCLUDES})
 target_compile_options(atv2_vu1_tests PRIVATE -O2 ${ATV2_STRICT_FLAGS})
@@ -179,7 +165,10 @@ add_executable(atv2_runtime_tests
     runtime_fixture.cpp
     test_function_table.cpp
 )
-target_include_directories(atv2_runtime_tests PRIVATE ${ATV2_COMMON_INCLUDES})
+target_include_directories(atv2_runtime_tests PRIVATE
+    ${ATV2_COMMON_INCLUDES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/ps2_iop/src"
+)
 target_compile_options(atv2_runtime_tests PRIVATE -O2 ${ATV2_STRICT_FLAGS})
 target_link_libraries(atv2_runtime_tests PRIVATE
     ps2_runtime

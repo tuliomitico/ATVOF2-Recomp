@@ -40,6 +40,11 @@ namespace ps2x::iop
     class IopSubsystem;
 }
 
+namespace ps2_vu1
+{
+    class FastVU1Interpreter;
+}
+
 class PS2IopHostAdapter;
 class PS2IopTransport;
 class EeScheduler;
@@ -502,6 +507,7 @@ private:
     PS2Vfs m_vfs;
     VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
+    std::unique_ptr<ps2_vu1::FastVU1Interpreter> m_fastVu1;
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
     mutable std::mutex m_eeKernelStateMutex;

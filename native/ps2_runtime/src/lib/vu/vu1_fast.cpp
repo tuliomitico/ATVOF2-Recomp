@@ -1,4 +1,4 @@
-#include "runtime/vu1_fast.hpp"
+#include "runtime/vu/vu1_fast.h"
 
 #include <smmintrin.h>
 
@@ -15,11 +15,11 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/ps2_memory.h"
-#include "runtime/vu1_fast_math.hpp"
-#include "runtime/vu1_fast_usage.hpp"
-#include "runtime/vu1_jit.hpp"
+#include "runtime/vu/vu1_fast_math.h"
+#include "runtime/vu/vu1_fast_usage.h"
+#include "runtime/vu/vu1_jit.h"
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 
 FastVU1Interpreter::FastVU1Interpreter() {
   m_jit = new VU1BlockJit();
@@ -3158,37 +3158,4 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
   _mm_setcsr(saved_mxcsr);
 }
 
-void install_fast_vu1_override(PS2Runtime& runtime) {
-  auto fast_vu1 = std::make_shared<FastVU1Interpreter>();
-  PS2Memory& memory = runtime.memory();
-
-  memory.setVu1MscalCallback(
-      [&runtime, fast_vu1](uint32_t start_pc, uint32_t top, uint32_t itop) {
-        R5900Context* cpu_ctx = runtime.eeScheduler().currentContext();
-        if (!cpu_ctx) cpu_ctx = &runtime.cpu();
-        fast_vu1->state().dBitEnabled = (cpu_ctx->vu0_fbrst & (1u << 10)) != 0u;
-        fast_vu1->state().tBitEnabled = (cpu_ctx->vu0_fbrst & (1u << 11)) != 0u;
-        fast_vu1->execute(runtime.memory().getVU1Code(), PS2_VU1_CODE_SIZE,
-                          runtime.memory().getVU1Data(), PS2_VU1_DATA_SIZE,
-                          runtime.gs(), &runtime.memory(), start_pc, top, itop,
-                          65536u);
-        cpu_ctx->vu0_vpu_stat = (cpu_ctx->vu0_vpu_stat & ~0x0600u) |
-                                (fast_vu1->state().stoppedByD ? 0x0200u : 0u) |
-                                (fast_vu1->state().stoppedByT ? 0x0400u : 0u);
-      });
-
-  memory.setVu1MscntCallback([&runtime, fast_vu1](uint32_t top, uint32_t itop) {
-    R5900Context* cpu_ctx = runtime.eeScheduler().currentContext();
-    if (!cpu_ctx) cpu_ctx = &runtime.cpu();
-    fast_vu1->state().dBitEnabled = (cpu_ctx->vu0_fbrst & (1u << 10)) != 0u;
-    fast_vu1->state().tBitEnabled = (cpu_ctx->vu0_fbrst & (1u << 11)) != 0u;
-    fast_vu1->resume(runtime.memory().getVU1Code(), PS2_VU1_CODE_SIZE,
-                     runtime.memory().getVU1Data(), PS2_VU1_DATA_SIZE,
-                     runtime.gs(), &runtime.memory(), top, itop, 65536u);
-    cpu_ctx->vu0_vpu_stat = (cpu_ctx->vu0_vpu_stat & ~0x0600u) |
-                            (fast_vu1->state().stoppedByD ? 0x0200u : 0u) |
-                            (fast_vu1->state().stoppedByT ? 0x0400u : 0u);
-  });
-}
-
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1

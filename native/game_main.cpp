@@ -6,11 +6,7 @@
 #include "ps2_runtime.h"
 #include "ps2_stubs.h"
 #include "runtime/enhancement_hooks.hpp"
-#include "runtime/gs_menu_opt.hpp"
 #include "runtime/lockstep_verify.hpp"
-#include "runtime/mpeg_audio_demux.hpp"
-#include "runtime/ps2sound_overrides.hpp"
-#include "runtime/vu1_fast.hpp"
 
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
 
@@ -82,10 +78,6 @@ int run_play_mode(const std::string& elf_path, const std::string& cd_root,
   std::filesystem::create_directories(io_paths.mcRoot, ec);
   PS2Runtime::setIoPaths(io_paths);
   runtime.replaceFunction(0x0036BD98u, atv2_play_malloc_hle);
-  atv2::runtime::install_mpeg_audio_demux_overrides(runtime);
-  atv2::runtime::install_ps2sound_overrides(runtime);
-  atv2::runtime::install_fast_vu1_override(runtime);
-  atv2::runtime::install_gs_menu_optimizations(runtime);
 
   const PS2Runtime::IoPaths applied = PS2Runtime::getIoPaths();
   std::cout << "[play] Launching ATV Offroad Fury 2 (USA v2.00)\n"

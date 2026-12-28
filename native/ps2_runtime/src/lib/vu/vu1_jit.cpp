@@ -1,4 +1,4 @@
-#include "runtime/vu1_jit.hpp"
+#include "runtime/vu/vu1_jit.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -6,13 +6,13 @@
 #include <limits>
 #include <vector>
 
-#include "runtime/vu1_fast.hpp"
+#include "runtime/vu/vu1_fast.h"
 
 #if defined(__x86_64__) && defined(__linux__)
 #include <sys/mman.h>
 #endif
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 namespace {
 
 alignas(16) constexpr uint32_t kJitExpMask[4] = {0x7F800000u, 0x7F800000u,
@@ -2108,4 +2108,4 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
 #endif
 }
 
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1

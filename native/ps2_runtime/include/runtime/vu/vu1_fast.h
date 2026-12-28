@@ -9,7 +9,7 @@ class GS;
 class PS2Memory;
 class PS2Runtime;
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 
 class VU1BlockJit;
 
@@ -321,8 +321,4 @@ class FastVU1Interpreter {
   VU1BlockJit* m_jit = nullptr;
 };
 
-// Replaces PS2Runtime's default VU1 MSCAL/MSCNT callbacks with
-// FastVU1Interpreter.
-void install_fast_vu1_override(PS2Runtime& runtime);
-
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1

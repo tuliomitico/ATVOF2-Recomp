@@ -1,4 +1,4 @@
-#include "runtime/gs_menu_opt.hpp"
+#include "runtime/gs/gs_fast_async_backend.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,7 +24,6 @@
 #include "runtime/gs/ps2_gs_psmt8.h"
 #include "runtime/ps2_memory.h"
 
-namespace atv2::runtime {
 namespace {
 
 constexpr uint32_t kVramPageCount = 512u;
@@ -1177,16 +1176,7 @@ class FastAsyncGSBackend final : public GSRasterBackend {
 
 }  // namespace
 
-void install_gs_menu_optimizations(PS2Runtime& runtime) {
-  const char* async_env = std::getenv("PS2X_GS_ASYNC");
-  const bool want_async = (!async_env || async_env[0] != '0');
-  // Prevent PS2Runtime::run() from replacing our custom backend with default
-  // GSCpuBackend.
-  setenv("PS2X_GS_ASYNC", "0", 1);
-
-  auto backend =
-      std::make_unique<FastAsyncGSBackend>(&runtime.memory().gs(), want_async);
-  runtime.gs().setRasterBackend(std::move(backend));
+std::unique_ptr<GSRasterBackend> createFastAsyncGSBackend(
+    const GSRegisters* displayRegs, bool async) {
+  return std::make_unique<FastAsyncGSBackend>(displayRegs, async);
 }
-
-}  // namespace atv2::runtime

@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <cctype>
+#include "runtime/iso_lbn_map.h"
 
 namespace
 {
     constexpr uint32_t kCdSectorSize = 2048;
-    constexpr uint32_t kCdPseudoLbnStart = 0x00100000;
+    // Place fallback pseudo-LBNs beyond any single/dual-layer PS2 DVD sector count.
+    constexpr uint32_t kCdPseudoLbnStart = 0x01000000;
 
     struct CdFileEntry
     {
@@ -389,10 +391,17 @@ namespace
         CdFileEntry entry;
         entry.hostPath = path;
         entry.sizeBytes = static_cast<uint32_t>(std::min<uint64_t>(sizeBytes, 0xFFFFFFFFu));
-        entry.baseLbn = g_nextPseudoLbn;
         entry.sectors = sectorsForBytes(sizeBytes);
-
-        g_nextPseudoLbn += entry.sectors + 1;
+        uint32_t sharedLbn = 0u;
+        if (ps2_cd::resolveSharedCdLbn(root, getCdImagePath(), path, key, sharedLbn))
+        {
+            entry.baseLbn = sharedLbn;
+        }
+        else
+        {
+            entry.baseLbn = g_nextPseudoLbn;
+            g_nextPseudoLbn += entry.sectors + 1;
+        }
         g_cdFilesByKey.emplace(key, entry);
         entryOut = entry;
         g_lastCdError = 0;

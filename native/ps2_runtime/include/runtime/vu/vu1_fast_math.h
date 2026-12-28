@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace atv2::runtime {
+namespace ps2_vu1 {
 namespace {
 
 inline uint8_t vu_dest(uint32_t i) {
@@ -382,4 +382,4 @@ float vu_eexp(float value) {
 }
 
 }  // namespace
-}  // namespace atv2::runtime
+}  // namespace ps2_vu1
