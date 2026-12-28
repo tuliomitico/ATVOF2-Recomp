@@ -44,6 +44,19 @@ alignas(16) constexpr float kJitItofInvScale[4][4] = {
     {1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f},
 };
 
+alignas(16) constexpr float kJitFtoiScale[4][4] = {
+    {1.0f, 1.0f, 1.0f, 1.0f},
+    {16.0f, 16.0f, 16.0f, 16.0f},
+    {4096.0f, 4096.0f, 4096.0f, 4096.0f},
+    {32768.0f, 32768.0f, 32768.0f, 32768.0f},
+};
+
+alignas(16) constexpr uint32_t kJitAbsMask[4] = {
+    0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu};
+
+alignas(16) constexpr uint32_t kJitSignBit[4] = {
+    0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u};
+
 inline uint64_t fnv1a_64(const uint8_t* data, uint32_t len) {
   uint64_t h = 14695981039346656037ull;
   for (uint32_t i = 0u; i < len; ++i) {
@@ -569,6 +582,22 @@ struct X64Emit {
     u8(0x5B);
     u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
   }
+  void cvttps2dq(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x5B);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void maxps(uint8_t dst, uint8_t src) {
+    u8(0x0F);
+    u8(0x5F);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void minps(uint8_t dst, uint8_t src) {
+    u8(0x0F);
+    u8(0x5D);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
   void movd_xmm_eax(uint8_t xmm) {
     u8(0x66);
     u8(0x0F);
@@ -884,11 +913,25 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
     case 0x2A:
       emit_vec_op(off_vf(fd), fd == 0u, 2);
       return;
+    case 0x2B:  // MAX
+      if (fd == 0u || dest == 0u) return;
+      e.movups_xmm_state(1, off_vf(fs));
+      e.movups_xmm_state(2, off_vf(ft));
+      e.maxps(1, 2);
+      e.store_state_dest(off_vf(fd), 1, dest);
+      return;
     case 0x2C:
       emit_vec_op(off_vf(fd), fd == 0u, 1);
       return;
     case 0x2D:
       emit_vec_op(off_vf(fd), fd == 0u, 4);
+      return;
+    case 0x2F:  // MIN
+      if (fd == 0u || dest == 0u) return;
+      e.movups_xmm_state(1, off_vf(fs));
+      e.movups_xmm_state(2, off_vf(ft));
+      e.minps(1, 2);
+      e.store_state_dest(off_vf(fd), 1, dest);
       return;
     case 0x3C:
     case 0x3D:
@@ -939,6 +982,30 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
           e.store_state_dest(off_vf(ft), 1, dest);
           return;
         }
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17: {  // FTOI0/4/12/15 (exact fast path; overflows/NaN fall back to jit_upper_slow)
+          if (ft == 0u || dest == 0u) return;
+          e.movups_xmm_state(1, off_vf(fs));
+          if (sp != 0x14u) {
+            e.movups_xmm_abs(2, kJitFtoiScale[sp - 0x14u]);
+            e.mulps(1, 2);
+          }
+          e.cvttps2dq(1, 1);
+          e.movaps(2, 1);
+          e.movups_xmm_abs(0, kJitSignBit);
+          e.pcmpeqd(2, 0);
+          if (dest != 0xFu) {
+            e.movups_xmm_abs(0, kJitDestMask[dest]);
+            e.pand(2, 0);
+          }
+          e.ptest(2, 2);
+          const size_t jnz = e.emit_jcc_rel32(0x85);
+          e.store_state_dest(off_vf(ft), 1, dest);
+          slow_fixups.push_back({jnz, e.pos, instr, preserve_r11});
+          return;
+        }
         case 0x18:
         case 0x19:
         case 0x1A:
@@ -948,6 +1015,13 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
           return;
         case 0x1C:
           emit_scalar_op(off_acc(), false, off_q(), 2);
+          return;
+        case 0x1D:  // ABS
+          if (ft == 0u || dest == 0u) return;
+          e.movups_xmm_state(1, off_vf(fs));
+          e.movups_xmm_abs(0, kJitAbsMask);
+          e.pand(1, 0);
+          e.store_state_dest(off_vf(ft), 1, dest);
           return;
         case 0x1E:
           emit_scalar_op(off_acc(), false, off_i(), 2);
