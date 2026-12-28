@@ -36,12 +36,32 @@ private:
     size_t m_prebuffer;
     size_t m_maxLatency;
     size_t m_targetLatency;
-    double m_phase = 0.0; // fractional read position for resampling
+    double m_phase = 0.0; // fractional read position for simple resampling
+    // Adaptive pitch-preserving WSOLA state (used when m_targetLatency > 0).
+    static constexpr size_t kOlaHalfWin = 512u;
+    static constexpr size_t kOlaWin = kOlaHalfWin * 2u;
+    static constexpr size_t kOlaSearch = 256u;
+    std::vector<float> m_olaWindow;
+    std::vector<int16_t> m_olaPrevTail; // kOlaHalfWin stereo frames
+    std::vector<int16_t> m_olaOut;      // kOlaHalfWin stereo frames ready to drain
+    size_t m_olaOutPos = 0u;
+    size_t m_olaOutAvail = 0u;
+    bool m_olaTailValid = false;
+    bool m_useWsola = false;
+    double m_smoothedProducerRate = 1.0;
+    size_t m_lastWriteSnapshot = 0u;
+    size_t m_poppedSinceRateUpdate = 0u;
+    int16_t m_lastOutL = 0;
+    int16_t m_lastOutR = 0;
     std::atomic<size_t> m_readIndex{0};
     std::atomic<size_t> m_writeIndex{0};
     bool m_starving = true;
     std::atomic<uint64_t> m_underruns{0};
     std::atomic<uint64_t> m_latencyDroppedFrames{0};
+
+    void synthesizeOlaHop(size_t read, size_t write, size_t queued);
+    size_t findBestOlaOffset(size_t read, size_t nominalOffset, size_t maxOffset) const;
+    void copyFrameAt(size_t read, size_t offset, int16_t &l, int16_t &r) const;
 };
 
 // Counters of the active host audio ring for the perf log: callbacks that found it empty, and frames

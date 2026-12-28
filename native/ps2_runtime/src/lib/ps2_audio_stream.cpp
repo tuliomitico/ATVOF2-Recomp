@@ -15,8 +15,169 @@ Spu2FrameRing::Spu2FrameRing(size_t capacityFrames, size_t prebufferFrames, size
       m_capacity(capacityFrames + 1u),
       m_prebuffer(std::min(prebufferFrames, capacityFrames)),
       m_maxLatency(std::min(maxLatencyFrames, capacityFrames)),
-      m_targetLatency(std::min(targetLatencyFrames, capacityFrames))
+      m_targetLatency(std::min(targetLatencyFrames, capacityFrames)),
+      m_olaWindow(kOlaWin, 0.0f),
+      m_olaPrevTail(kOlaHalfWin * 2u, 0),
+      m_olaOut(kOlaHalfWin * 2u, 0),
+      m_useWsola(targetLatencyFrames != 0u && capacityFrames >= (kOlaWin + kOlaSearch))
 {
+    constexpr double kTwoPi = 6.28318530717958647692;
+    for (size_t i = 0; i < kOlaWin; ++i)
+    {
+        m_olaWindow[i] = static_cast<float>(0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(kOlaWin))));
+    }
+}
+
+void Spu2FrameRing::copyFrameAt(size_t read, size_t offset, int16_t &l, int16_t &r) const
+{
+    const size_t idx = (read + offset) % m_capacity;
+    l = m_samples[idx * 2u];
+    r = m_samples[idx * 2u + 1u];
+}
+
+size_t Spu2FrameRing::findBestOlaOffset(size_t read, size_t nominalOffset, size_t maxOffset) const
+{
+    if (maxOffset == 0u || !m_olaTailValid)
+        return std::min(nominalOffset, maxOffset);
+
+    const size_t lo = (nominalOffset > kOlaSearch / 2u) ? (nominalOffset - kOlaSearch / 2u) : 0u;
+    const size_t hi = std::min(maxOffset, nominalOffset + kOlaSearch / 2u);
+    if (lo >= hi)
+        return std::min(nominalOffset, maxOffset);
+
+    auto scoreAt = [&](size_t candOffset) -> double
+    {
+        double corr = 0.0;
+        double energy = 1.0;
+        for (size_t i = 0; i < kOlaHalfWin; i += 4u)
+        {
+            const float ref = static_cast<float>(m_olaPrevTail[i * 2u]) + static_cast<float>(m_olaPrevTail[i * 2u + 1u]);
+            int16_t cl = 0, cr = 0;
+            copyFrameAt(read, candOffset + i, cl, cr);
+            const float cand = static_cast<float>(cl) + static_cast<float>(cr);
+            corr += static_cast<double>(ref) * static_cast<double>(cand);
+            energy += static_cast<double>(cand) * static_cast<double>(cand);
+        }
+        return corr / std::sqrt(energy);
+    };
+
+    size_t bestOffset = std::clamp(nominalOffset, lo, hi);
+    double bestScore = -1e30;
+    for (size_t off = lo; off <= hi; off += 4u)
+    {
+        const double s = scoreAt(off);
+        if (s > bestScore)
+        {
+            bestScore = s;
+            bestOffset = off;
+        }
+    }
+    const size_t fineLo = (bestOffset > 3u) ? std::max(lo, bestOffset - 3u) : lo;
+    const size_t fineHi = std::min(hi, bestOffset + 3u);
+    for (size_t off = fineLo; off <= fineHi; ++off)
+    {
+        const double s = scoreAt(off);
+        if (s > bestScore)
+        {
+            bestScore = s;
+            bestOffset = off;
+        }
+    }
+    return bestOffset;
+}
+
+void Spu2FrameRing::synthesizeOlaHop(size_t read, size_t write, size_t queued)
+{
+    const size_t pushed = (write + m_capacity - m_lastWriteSnapshot) % m_capacity;
+    m_lastWriteSnapshot = write;
+    if (m_poppedSinceRateUpdate > 0u)
+    {
+        const double instRate = std::clamp(static_cast<double>(pushed) / static_cast<double>(m_poppedSinceRateUpdate), 0.15, 1.5);
+        constexpr double kRateAlpha = 0.08;
+        m_smoothedProducerRate += (instRate - m_smoothedProducerRate) * kRateAlpha;
+        m_poppedSinceRateUpdate = 0u;
+    }
+
+    const double fill = (m_targetLatency != 0u)
+                            ? (static_cast<double>(queued) / static_cast<double>(m_targetLatency))
+                            : 1.0;
+    double speed = m_smoothedProducerRate + 0.35 * (fill - 1.0);
+    // Snap cleanly to 1.0x near full speed so 60 FPS playback is bit-exact.
+    if (std::fabs(m_smoothedProducerRate - 1.0) < 0.03 && std::fabs(fill - 1.0) < 0.15)
+        speed = 1.0;
+    speed = std::clamp(speed, 0.25, 1.15);
+
+    const size_t minNeeded = kOlaWin + kOlaSearch;
+    if (speed == 1.0 && queued >= kOlaHalfWin && !m_olaTailValid)
+    {
+        for (size_t i = 0; i < kOlaHalfWin; ++i)
+        {
+            int16_t l = 0, r = 0;
+            copyFrameAt(read, i, l, r);
+            m_olaOut[i * 2u] = l;
+            m_olaOut[i * 2u + 1u] = r;
+        }
+        m_olaOutPos = 0u;
+        m_olaOutAvail = kOlaHalfWin;
+        m_readIndex.store((read + kOlaHalfWin) % m_capacity, std::memory_order_release);
+        return;
+    }
+
+    const size_t nominalHop = static_cast<size_t>(std::llround(speed * static_cast<double>(kOlaHalfWin)));
+    const size_t maxSearchOffset = (queued > kOlaWin) ? (queued - kOlaWin) : 0u;
+    size_t bestOffset = 0u;
+    if (speed == 1.0 && m_olaTailValid)
+    {
+        bestOffset = 0u;
+    }
+    else if (maxSearchOffset > 0u)
+    {
+        bestOffset = findBestOlaOffset(read, std::min(nominalHop, maxSearchOffset), maxSearchOffset);
+    }
+
+    // Overlap-add the previous grain's tail with the new grain's head.
+    for (size_t i = 0; i < kOlaHalfWin; ++i)
+    {
+        int16_t nl = 0, nr = 0;
+        if (bestOffset + i < queued)
+            copyFrameAt(read, bestOffset + i, nl, nr);
+        if (m_olaTailValid)
+        {
+            const float wIn = m_olaWindow[i];
+            const float wOut = m_olaWindow[i + kOlaHalfWin];
+            const float ol = static_cast<float>(m_olaPrevTail[i * 2u]) * wOut + static_cast<float>(nl) * wIn;
+            const float or_ = static_cast<float>(m_olaPrevTail[i * 2u + 1u]) * wOut + static_cast<float>(nr) * wIn;
+            m_olaOut[i * 2u] = static_cast<int16_t>(std::clamp(std::lrint(ol), -32768L, 32767L));
+            m_olaOut[i * 2u + 1u] = static_cast<int16_t>(std::clamp(std::lrint(or_), -32768L, 32767L));
+        }
+        else
+        {
+            m_olaOut[i * 2u] = nl;
+            m_olaOut[i * 2u + 1u] = nr;
+        }
+    }
+
+    // Save the second half of the selected grain as the next overlap tail.
+    for (size_t i = 0; i < kOlaHalfWin; ++i)
+    {
+        int16_t tl = 0, tr = 0;
+        if (bestOffset + kOlaHalfWin + i < queued)
+            copyFrameAt(read, bestOffset + kOlaHalfWin + i, tl, tr);
+        m_olaPrevTail[i * 2u] = tl;
+        m_olaPrevTail[i * 2u + 1u] = tr;
+    }
+    m_olaTailValid = (queued >= minNeeded || bestOffset + kOlaWin <= queued);
+    m_olaOutPos = 0u;
+    m_olaOutAvail = kOlaHalfWin;
+
+    // Advance by the nominal hop (not the correlation offset) relative to the tail start
+    // when slowing down so we hold the queue smoothly at target latency.
+    size_t advance = (speed == 1.0 && !m_olaTailValid) ? kOlaHalfWin : nominalHop;
+    if (queued <= kOlaWin)
+        advance = 0u;
+    else if (advance > queued - kOlaWin)
+        advance = queued - kOlaWin;
+    m_readIndex.store((read + advance) % m_capacity, std::memory_order_release);
 }
 
 size_t Spu2FrameRing::available() const noexcept
@@ -52,53 +213,96 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
     if (m_starving && queued < m_prebuffer)
     {
         std::memset(out, 0, frames * 2u * sizeof(int16_t));
+        m_lastOutL = 0;
+        m_lastOutR = 0;
+        m_lastWriteSnapshot = write;
         return 0u;
     }
-    m_starving = false;
+    if (m_starving)
+    {
+        m_starving = false;
+        m_lastWriteSnapshot = write;
+        m_poppedSinceRateUpdate = 0u;
+        m_olaTailValid = false;
+        m_olaOutPos = 0u;
+        m_olaOutAvail = 0u;
+    }
 
     if (queued > m_maxLatency)
     {
         m_latencyDroppedFrames.fetch_add(queued - m_maxLatency, std::memory_order_relaxed);
         read = (read + queued - m_maxLatency) % m_capacity;
+        m_readIndex.store(read, std::memory_order_release);
         queued = m_maxLatency;
+        m_olaTailValid = false;
     }
 
-    // Playback rate: 1.0 within 10% of the target, otherwise up to 5% faster (queue long) or slower
-    // (queue short). The rate only moves with the fill level, so steady producers converge quietly.
-    double ratio = 1.0;
-    if (m_targetLatency != 0u)
+    if (m_useWsola)
     {
-        constexpr double kDeadBand = 0.1;
-        constexpr double kMaxDeviation = 0.05;
-        const double deviation = (static_cast<double>(queued) - static_cast<double>(m_targetLatency)) /
-                                 static_cast<double>(m_targetLatency);
-        if (deviation > kDeadBand || deviation < -kDeadBand)
-            ratio = 1.0 + std::clamp(deviation, -1.0, 1.0) * kMaxDeviation;
+        m_poppedSinceRateUpdate += frames;
+        size_t produced = 0u;
+        while (produced < frames)
+        {
+            if (m_olaOutPos >= m_olaOutAvail)
+            {
+                read = m_readIndex.load(std::memory_order_relaxed);
+                queued = (write + m_capacity - read) % m_capacity;
+                if (queued < kOlaWin)
+                {
+                    // Fade the last sample smoothly to zero instead of hard-cutting.
+                    const size_t rem = frames - produced;
+                    const size_t fadeLen = std::min<size_t>(rem, 64u);
+                    for (size_t i = 0; i < fadeLen; ++i)
+                    {
+                        const float g = 1.0f - static_cast<float>(i + 1u) / static_cast<float>(fadeLen);
+                        out[(produced + i) * 2u] = static_cast<int16_t>(std::lrint(static_cast<float>(m_lastOutL) * g));
+                        out[(produced + i) * 2u + 1u] = static_cast<int16_t>(std::lrint(static_cast<float>(m_lastOutR) * g));
+                    }
+                    if (rem > fadeLen)
+                        std::memset(out + (produced + fadeLen) * 2u, 0, (rem - fadeLen) * 2u * sizeof(int16_t));
+                    m_lastOutL = 0;
+                    m_lastOutR = 0;
+                    m_starving = true;
+                    m_olaTailValid = false;
+                    m_olaOutPos = 0u;
+                    m_olaOutAvail = 0u;
+                    m_underruns.fetch_add(1u, std::memory_order_relaxed);
+                    return produced;
+                }
+                synthesizeOlaHop(read, write, queued);
+            }
+            const size_t take = std::min(frames - produced, m_olaOutAvail - m_olaOutPos);
+            std::memcpy(out + produced * 2u, &m_olaOut[m_olaOutPos * 2u], take * 2u * sizeof(int16_t));
+            m_olaOutPos += take;
+            produced += take;
+        }
+        if (produced > 0u)
+        {
+            m_lastOutL = out[(produced - 1u) * 2u];
+            m_lastOutR = out[(produced - 1u) * 2u + 1u];
+        }
+        return produced;
     }
 
+    // Simple fallback path when WSOLA is disabled (targetLatencyFrames == 0).
+    double ratio = 1.0;
     size_t produced = 0u;
-    double phase = (ratio == 1.0) ? 0.0 : m_phase;
+    double phase = m_phase;
     while (produced < frames)
     {
         const size_t base = static_cast<size_t>(phase);
-        const double frac = phase - static_cast<double>(base);
-        if (base >= queued || (frac > 0.0 && base + 1u >= queued))
+        if (base >= queued)
             break;
         const size_t index0 = (read + base) % m_capacity;
-        const size_t index1 = (read + base + 1u) % m_capacity;
-        for (size_t channel = 0; channel < 2u; ++channel)
-        {
-            const int16_t s0 = m_samples[index0 * 2u + channel];
-            const int16_t s1 = (frac > 0.0) ? m_samples[index1 * 2u + channel] : s0;
-            out[produced * 2u + channel] = static_cast<int16_t>(std::lrint(s0 + (s1 - s0) * frac));
-        }
+        out[produced * 2u] = m_samples[index0 * 2u];
+        out[produced * 2u + 1u] = m_samples[index0 * 2u + 1u];
         ++produced;
         phase += ratio;
     }
     size_t consumed = static_cast<size_t>(phase);
     if (consumed > queued)
         consumed = queued;
-    m_phase = (ratio == 1.0) ? 0.0 : phase - static_cast<double>(consumed);
+    m_phase = phase - static_cast<double>(consumed);
     m_readIndex.store((read + consumed) % m_capacity, std::memory_order_release);
 
     if (produced < frames)

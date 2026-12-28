@@ -19,6 +19,7 @@
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/iso_lbn_map.h"
+#include "ps2_runtime/src/lib/ps2_audio_stream.h"
 #include "emulator/core/iop_kernel.h"
 #include "emulator/core/iop_memory.h"
 
@@ -1009,6 +1010,77 @@ void test_gs_opengl_conformance() {
 }
 #endif
 
+void test_spu2_frame_ring_wsola_half_and_full_speed() {
+  constexpr size_t kRate = 48000u;
+  constexpr size_t kCap = kRate / 4u;
+  constexpr size_t kPre = kRate / 25u;
+  constexpr size_t kTarget = kRate / 10u;
+  constexpr size_t kMaxLat = kRate / 5u;
+
+  auto run_rate_test = [](size_t inFramesPerTick, size_t outFramesPerTick,
+                          const char* label) {
+    Spu2FrameRing ring(kCap, kPre, kMaxLat, kTarget);
+    std::vector<int16_t> inBuf(inFramesPerTick * 2u);
+    std::vector<int16_t> outBuf(outFramesPerTick * 2u);
+    double phase = 0.0;
+    const double phaseStep = 2.0 * 3.14159265358979323846 * 440.0 / kRate;
+    // Pre-fill slightly above prebuffer to simulate steady-state playback.
+    for (int i = 0; i < 16; ++i) {
+      for (size_t f = 0; f < inFramesPerTick; ++f) {
+        const int16_t s = static_cast<int16_t>(std::sin(phase) * 16000.0);
+        inBuf[f * 2u] = s;
+        inBuf[f * 2u + 1u] = s;
+        phase += phaseStep;
+      }
+      ring.push(inBuf.data(), inFramesPerTick);
+    }
+
+    size_t zeroRuns = 0u;
+    size_t maxStep = 0u;
+    int16_t prev = 0;
+    bool havePrev = false;
+    for (int tick = 0; tick < 200; ++tick) {
+      for (size_t f = 0; f < inFramesPerTick; ++f) {
+        const int16_t s = static_cast<int16_t>(std::sin(phase) * 16000.0);
+        inBuf[f * 2u] = s;
+        inBuf[f * 2u + 1u] = s;
+        phase += phaseStep;
+      }
+      ring.push(inBuf.data(), inFramesPerTick);
+      ring.pop(outBuf.data(), outFramesPerTick);
+      if (tick >= 20) {
+        size_t consecutiveZero = 0u;
+        for (size_t f = 0; f < outFramesPerTick; ++f) {
+          const int16_t s = outBuf[f * 2u];
+          if (s == 0) {
+            ++consecutiveZero;
+            if (consecutiveZero > zeroRuns) zeroRuns = consecutiveZero;
+          } else {
+            consecutiveZero = 0u;
+          }
+          if (havePrev) {
+            const size_t diff = static_cast<size_t>(std::abs(int(s) - int(prev)));
+            if (diff > maxStep) maxStep = diff;
+          }
+          prev = s;
+          havePrev = true;
+        }
+      }
+    }
+    expect_true(ring.underruns() == 0u,
+                (std::string("WSOLA ") + label + " had underruns").c_str());
+    expect_true(ring.latencyDroppedFrames() == 0u,
+                (std::string("WSOLA ") + label + " dropped frames").c_str());
+    expect_true(zeroRuns < 32u,
+                (std::string("WSOLA ") + label + " had silence gap").c_str());
+    expect_true(maxStep < 12000u,
+                (std::string("WSOLA ") + label + " had hard click").c_str());
+  };
+
+  run_rate_test(512u, 512u, "60fps_48kHz");
+  run_rate_test(256u, 512u, "30fps_24kHz");
+}
+
 }  // namespace
 
 int main() {
@@ -1024,6 +1096,7 @@ int main() {
   test_gs_zte_zero_disables_depth_test();
   test_shared_cd_lbn_matches_virtual_iso();
   test_mpeg_sync_audio_backpressure_and_eof();
+  test_spu2_frame_ring_wsola_half_and_full_speed();
 #if defined(PS2X_HAS_VULKAN_GS) && PS2X_HAS_VULKAN_GS
   test_gs_vulkan_conformance();
 #endif
