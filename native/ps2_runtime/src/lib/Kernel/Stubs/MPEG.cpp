@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "Common.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
@@ -541,6 +542,8 @@ namespace ps2_stubs
             uint32_t pictureTraceCount = 0u;
             uint32_t isEndTraceCount = 0u;
             std::unordered_map<uint32_t, std::vector<MpegRegisteredCallback>> callbacksByMpeg;
+            std::unordered_map<uint32_t, std::vector<MpegRegisteredCallback>> syncAudioCallbacksByMpeg;
+            std::unordered_set<uint32_t> endedMpegs;
             std::unordered_map<uint32_t, MpegPlaybackState> playbackByMpeg;
         };
 
@@ -552,8 +555,8 @@ namespace ps2_stubs
         constexpr uint32_t kStubMovieWidth = 320u;
         constexpr uint32_t kStubMovieHeight = 240u;
         constexpr uint32_t kMpegStrM2V = 0u;
-        constexpr uint32_t kMpegStrPCM = 1u;
-        constexpr uint32_t kMpegStrADPCM = 2u;
+        constexpr uint32_t kMpegStrPCM = 2u;
+        constexpr uint32_t kMpegStrADPCM = 3u;
         constexpr uint8_t kMpegPackHeader = 0xBAu;
         constexpr uint8_t kMpegSystemHeader = 0xBBu;
         constexpr uint8_t kMpegProgramEnd = 0xB9u;
@@ -1758,7 +1761,593 @@ namespace ps2_stubs
             g_mpeg_stub_state.pictureTraceCount = 0u;
             g_mpeg_stub_state.isEndTraceCount = 0u;
             g_mpeg_stub_state.callbacksByMpeg.clear();
+            g_mpeg_stub_state.syncAudioCallbacksByMpeg.clear();
+            g_mpeg_stub_state.endedMpegs.clear();
             g_mpeg_stub_state.playbackByMpeg.clear();
+        }
+
+        // --- Synchronous PCM/ADPCM callback demux with packet-boundary backpressure ---
+        constexpr uint32_t kMaxDirectAudioCallbackSteps = 4096u;
+        constexpr uint8_t kPesPrivate1StreamId = 0xBDu;
+        constexpr uint64_t kPesPtsWrapMask = (1ull << 33u) - 1ull;
+
+        struct SyncDemuxView
+        {
+            uint8_t *rdram = nullptr;
+            PS2Runtime *runtime = nullptr;
+            uint32_t mpegAddr = 0u;
+            uint32_t dataAddr = 0u;
+            uint32_t availableBytes = 0u;
+            uint32_t ringBaseAddr = 0u;
+            uint32_t ringSize = 0u;
+            bool useRing = false;
+
+            uint32_t guestAddrAt(size_t offset) const noexcept
+            {
+                if (useRing)
+                {
+                    const uint32_t basePhys = ringBaseAddr & PS2_RAM_MASK;
+                    const uint32_t dataPhys = dataAddr & PS2_RAM_MASK;
+                    const uint32_t startOff = (dataPhys - basePhys) & PS2_RAM_MASK;
+                    const uint32_t ringOff = static_cast<uint32_t>(
+                        (static_cast<uint64_t>(startOff) + offset) % ringSize);
+                    return ringBaseAddr + ringOff;
+                }
+                return dataAddr + static_cast<uint32_t>(offset);
+            }
+
+            uint8_t readByte(size_t offset) const noexcept
+            {
+                const uint32_t phys = guestAddrAt(offset) & PS2_RAM_MASK;
+                return phys < PS2_RAM_SIZE ? rdram[phys] : 0u;
+            }
+
+            uint16_t readBe16(size_t offset) const noexcept
+            {
+                return static_cast<uint16_t>(
+                    (static_cast<uint16_t>(readByte(offset)) << 8u) |
+                    static_cast<uint16_t>(readByte(offset + 1u)));
+            }
+
+            bool isContiguous(size_t offset, size_t len) const noexcept
+            {
+                if (len == 0u)
+                {
+                    return true;
+                }
+                const uint32_t startPhys = guestAddrAt(offset) & PS2_RAM_MASK;
+                if (startPhys + len > PS2_RAM_SIZE)
+                {
+                    return false;
+                }
+                if (useRing)
+                {
+                    const uint32_t basePhys = ringBaseAddr & PS2_RAM_MASK;
+                    const uint32_t ringOff = (startPhys - basePhys) & PS2_RAM_MASK;
+                    if (ringOff + len > ringSize)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        };
+
+        struct SyncPesHeaderInfo
+        {
+            size_t payloadOffset = 0u;
+            int64_t pts90k = -1;
+            int64_t dts90k = -1;
+        };
+
+        bool isSyncAudioStreamId(uint8_t streamId) noexcept
+        {
+            return streamId == kPesPrivate1StreamId || (streamId >= 0xC0u && streamId <= 0xDFu);
+        }
+
+        bool isSyncVideoStreamId(uint8_t streamId) noexcept
+        {
+            return streamId >= 0xE0u && streamId <= 0xEFu;
+        }
+
+        bool isSyncLengthPrefixedHeader(uint8_t streamId) noexcept
+        {
+            switch (streamId)
+            {
+            case kMpegSystemHeader:
+            case 0xBCu:
+            case 0xBEu:
+            case 0xBFu:
+            case 0xF0u:
+            case 0xF1u:
+            case 0xF2u:
+            case 0xF8u:
+            case 0xFFu:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        int64_t decodeSyncPesTimestamp90k(const SyncDemuxView &view, size_t pos, size_t end) noexcept
+        {
+            if (pos + 5u > end)
+            {
+                return -1;
+            }
+            const uint64_t b0 = view.readByte(pos + 0u);
+            const uint64_t b1 = view.readByte(pos + 1u);
+            const uint64_t b2 = view.readByte(pos + 2u);
+            const uint64_t b3 = view.readByte(pos + 3u);
+            const uint64_t b4 = view.readByte(pos + 4u);
+            const uint64_t value = (((b0 >> 1u) & 0x07u) << 30u) | (b1 << 22u) |
+                                   (((b2 >> 1u) & 0x7Fu) << 15u) | (b3 << 7u) |
+                                   ((b4 >> 1u) & 0x7Fu);
+            return static_cast<int64_t>(value & kPesPtsWrapMask);
+        }
+
+        SyncPesHeaderInfo parseSyncPesHeader(const SyncDemuxView &view, size_t pktStart, size_t pktEnd) noexcept
+        {
+            SyncPesHeaderInfo info{};
+            const size_t pktSize = pktEnd - pktStart;
+            info.payloadOffset = pktEnd;
+            if (pktSize <= 6u)
+            {
+                return info;
+            }
+
+            size_t pos = pktStart + 6u;
+            if (pktSize >= 9u && (view.readByte(pos) & 0xC0u) == 0x80u)
+            {
+                const uint8_t ptsDtsFlags = view.readByte(pos + 1u) & 0xC0u;
+                const size_t hdrLen = static_cast<size_t>(view.readByte(pos + 2u));
+                const size_t optStart = pktStart + 9u;
+                const size_t optEnd = std::min(pktEnd, optStart + hdrLen);
+                if ((ptsDtsFlags == 0x80u || ptsDtsFlags == 0xC0u) && optEnd >= optStart + 5u)
+                {
+                    info.pts90k = decodeSyncPesTimestamp90k(view, optStart, optEnd);
+                }
+                if (ptsDtsFlags == 0xC0u && optEnd >= optStart + 10u)
+                {
+                    info.dts90k = decodeSyncPesTimestamp90k(view, optStart + 5u, optEnd);
+                }
+                info.payloadOffset = optEnd;
+                return info;
+            }
+
+            while (pos < pktEnd && view.readByte(pos) == 0xFFu)
+            {
+                ++pos;
+            }
+            if (pos + 1u < pktEnd && (view.readByte(pos) & 0xC0u) == 0x40u)
+            {
+                pos += 2u;
+            }
+            if (pos >= pktEnd)
+            {
+                return info;
+            }
+            const uint8_t marker = view.readByte(pos) & 0xF0u;
+            if (marker == 0x20u && pos + 5u <= pktEnd)
+            {
+                info.pts90k = decodeSyncPesTimestamp90k(view, pos, pktEnd);
+                pos += 5u;
+            }
+            else if (marker == 0x30u && pos + 10u <= pktEnd)
+            {
+                info.pts90k = decodeSyncPesTimestamp90k(view, pos, pktEnd);
+                info.dts90k = decodeSyncPesTimestamp90k(view, pos + 5u, pktEnd);
+                pos += 10u;
+            }
+            else if (view.readByte(pos) == 0x0Fu)
+            {
+                ++pos;
+            }
+            info.payloadOffset = std::min(pktEnd, pos);
+            return info;
+        }
+
+        size_t findSyncStartCode(const SyncDemuxView &view, size_t from, size_t limit) noexcept
+        {
+            if (limit < 4u || from + 3u >= limit)
+            {
+                return limit;
+            }
+            for (size_t i = from; i + 3u < limit; ++i)
+            {
+                if (view.readByte(i) == 0x00u && view.readByte(i + 1u) == 0x00u &&
+                    view.readByte(i + 2u) == 0x01u)
+                {
+                    return i;
+                }
+            }
+            return limit;
+        }
+
+        bool syncAudioCallbackMatchesPacket(const MpegRegisteredCallback &cb,
+                                            const SyncDemuxView &view,
+                                            uint8_t streamId,
+                                            size_t payloadStart,
+                                            size_t payloadLen) noexcept
+        {
+            if (streamId == kPesPrivate1StreamId && payloadLen >= 4u &&
+                view.readByte(payloadStart) == 0xFFu)
+            {
+                const uint8_t sub = view.readByte(payloadStart + 1u);
+                const uint32_t ch = static_cast<uint32_t>(sub & 0x0Fu);
+                if ((sub & 0xF0u) == 0xA0u)
+                {
+                    return cb.type == kMpegStrPCM && cb.streamId == ch;
+                }
+                if ((sub & 0xF0u) == 0x00u)
+                {
+                    return cb.type == kMpegStrADPCM && cb.streamId == ch;
+                }
+            }
+            return true;
+        }
+
+        // Runs a guest audio callback synchronously on a scratch frame below $sp,
+        // avoiding EeDispatcherTransfer exception overhead when a ring-full loop retries.
+        int32_t invokeSyncAudioCallback(const SyncDemuxView &view,
+                                        const R5900Context &parentCtx,
+                                        const MpegRegisteredCallback &cb,
+                                        size_t payloadStart,
+                                        size_t payloadLen,
+                                        int64_t pts90k,
+                                        int64_t dts90k)
+        {
+            auto fn = view.runtime->lookupFunction(cb.func);
+            if (!fn)
+            {
+                return 1;
+            }
+
+            const uint32_t parentSp = getRegU32(&parentCtx, 29);
+            const uint32_t cbDataAddr = (parentSp - 0x40u) & ~0xFu;
+            const uint32_t cbSp = (cbDataAddr - 0x20u) & ~0xFu;
+            const uint32_t cbDataPhys = cbDataAddr & PS2_RAM_MASK;
+            if (cbDataPhys + kMpegCallbackDataSize > PS2_RAM_SIZE)
+            {
+                return 0;
+            }
+
+            uint32_t bounceAddr = 0u;
+            uint32_t payloadGuestAddr = 0u;
+            if (view.isContiguous(payloadStart, payloadLen))
+            {
+                payloadGuestAddr = view.guestAddrAt(payloadStart);
+            }
+            else
+            {
+                bounceAddr = view.runtime->guestMalloc(static_cast<uint32_t>(payloadLen), 16u);
+                if (bounceAddr == 0u)
+                {
+                    return 0;
+                }
+                const uint32_t dstPhys = bounceAddr & PS2_RAM_MASK;
+                for (size_t i = 0; i < payloadLen; ++i)
+                {
+                    view.rdram[dstPhys + i] = view.readByte(payloadStart + i);
+                }
+                payloadGuestAddr = bounceAddr;
+            }
+
+            uint8_t *cbMem = view.rdram + cbDataPhys;
+            std::memset(cbMem, 0, kMpegCallbackDataSize);
+            const uint32_t typeVal = cb.type;
+            const uint32_t lenVal = static_cast<uint32_t>(payloadLen);
+            const uint64_t ptsVal = pts90k >= 0 ? static_cast<uint64_t>(pts90k) : 0xFFFFFFFFFFFFFFFFull;
+            const uint64_t dtsVal = dts90k >= 0 ? static_cast<uint64_t>(dts90k) : 0xFFFFFFFFFFFFFFFFull;
+            std::memcpy(cbMem + 0x00u, &typeVal, sizeof(typeVal));
+            std::memcpy(cbMem + 0x08u, &payloadGuestAddr, sizeof(payloadGuestAddr));
+            std::memcpy(cbMem + 0x0Cu, &lenVal, sizeof(lenVal));
+            std::memcpy(cbMem + 0x10u, &ptsVal, sizeof(ptsVal));
+            std::memcpy(cbMem + 0x18u, &dtsVal, sizeof(dtsVal));
+
+            R5900Context cbCtx = parentCtx;
+            SET_GPR_U32(&cbCtx, 4, view.mpegAddr);
+            SET_GPR_U32(&cbCtx, 5, cbDataAddr);
+            SET_GPR_U32(&cbCtx, 6, cb.data);
+            SET_GPR_U32(&cbCtx, 7, 0u);
+            SET_GPR_U32(&cbCtx, 29, cbSp);
+            SET_GPR_U32(&cbCtx, 31, 0u);
+            cbCtx.pc = cb.func;
+            cbCtx.in_delay_slot = false;
+
+            for (uint32_t step = 0u; cbCtx.pc != 0u && step < kMaxDirectAudioCallbackSteps; ++step)
+            {
+                auto stepFn = view.runtime->lookupFunction(cbCtx.pc);
+                if (!stepFn)
+                {
+                    break;
+                }
+                stepFn(view.rdram, &cbCtx, view.runtime);
+            }
+
+            if (bounceAddr != 0u)
+            {
+                view.runtime->guestFree(bounceAddr);
+            }
+            return static_cast<int32_t>(getRegU32(&cbCtx, 2));
+        }
+
+        int32_t demuxRingSliceLocked(const SyncDemuxView &view,
+                                     size_t sliceOffset,
+                                     uint32_t sliceLen,
+                                     std::vector<MpegStreamCallbackEvent> &callbackEvents,
+                                     std::vector<uint32_t> &completedMpegIds,
+                                     bool &eofChanged,
+                                     size_t &decodedBefore,
+                                     size_t &decodedCount)
+        {
+            if (sliceLen == 0u)
+            {
+                return 0;
+            }
+            std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            MpegPlaybackState &playback = getPlaybackState(view.mpegAddr);
+            decodedBefore = playback.decodedFrames.size();
+            if (mpegDemuxBackpressured(playback))
+            {
+                decodedCount = decodedBefore;
+                return 0;
+            }
+            const size_t consumed = appendGuestRingBytes(
+                view.mpegAddr,
+                playback,
+                view.rdram,
+                view.guestAddrAt(sliceOffset),
+                sliceLen,
+                view.useRing ? view.ringBaseAddr : 0u,
+                view.useRing ? view.ringSize : 0xFFFFFFFFu,
+                callbackEvents);
+            recordCdStreamBytesDemuxedUnlocked(consumed, completedMpegIds, eofChanged);
+            decodedCount = playback.decodedFrames.size();
+            return static_cast<int32_t>(consumed);
+        }
+
+        void completeMpegWaits(PS2Runtime *runtime,
+                               uint32_t mpegAddr,
+                               const std::vector<uint32_t> &completedMpegIds,
+                               bool eofChanged,
+                               size_t decodedBefore,
+                               size_t decodedCount)
+        {
+            if (!runtime)
+            {
+                return;
+            }
+            const bool currentStreamCompleted =
+                std::find(completedMpegIds.begin(), completedMpegIds.end(), mpegAddr) != completedMpegIds.end();
+            if (decodedCount != decodedBefore || eofChanged || currentStreamCompleted)
+            {
+                runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, mpegAddr, KE_OK);
+            }
+            for (const uint32_t completedMpegId : completedMpegIds)
+            {
+                if (completedMpegId != mpegAddr)
+                {
+                    runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, completedMpegId, KE_OK);
+                }
+            }
+        }
+
+        int32_t demuxPssRingWithSyncAudio(uint8_t *rdram,
+                                          R5900Context *ctx,
+                                          PS2Runtime *runtime,
+                                          uint32_t mpegAddr,
+                                          uint32_t dataAddr,
+                                          uint32_t availableBytes,
+                                          uint32_t ringBaseAddr,
+                                          uint32_t ringSize,
+                                          const std::vector<MpegRegisteredCallback> &audioCallbacks)
+        {
+            SyncDemuxView view{};
+            view.rdram = rdram;
+            view.runtime = runtime;
+            view.mpegAddr = mpegAddr;
+            view.dataAddr = dataAddr;
+            view.availableBytes = availableBytes;
+            view.ringBaseAddr = ringBaseAddr;
+            view.ringSize = ringSize;
+            view.useRing = (ringBaseAddr != 0u && ringSize != 0u && ringSize <= PS2_RAM_SIZE);
+
+            size_t cursor = 0u;
+            while (cursor < view.availableBytes)
+            {
+                size_t scan = cursor;
+                bool foundAudio = false;
+                bool incompleteAudio = false;
+                bool sawProgramEnd = false;
+                uint8_t audioStreamId = 0u;
+                size_t pktStart = view.availableBytes;
+                size_t pktEnd = view.availableBytes;
+
+                while (scan < view.availableBytes)
+                {
+                    const size_t scPos = findSyncStartCode(view, scan, view.availableBytes);
+                    if (scPos >= view.availableBytes)
+                    {
+                        scan = view.availableBytes;
+                        break;
+                    }
+                    const uint8_t streamId = view.readByte(scPos + 3u);
+                    if (streamId == kMpegProgramEnd)
+                    {
+                        scan = scPos + 4u;
+                        sawProgramEnd = true;
+                        break;
+                    }
+                    if (streamId == kMpegPackHeader)
+                    {
+                        if (scPos + 12u > view.availableBytes)
+                        {
+                            scan = view.availableBytes;
+                            break;
+                        }
+                        size_t packSize = 12u;
+                        if ((view.readByte(scPos + 4u) & 0xC0u) == 0x40u)
+                        {
+                            if (scPos + 14u > view.availableBytes)
+                            {
+                                scan = view.availableBytes;
+                                break;
+                            }
+                            packSize = 14u + static_cast<size_t>(view.readByte(scPos + 13u) & 0x07u);
+                        }
+                        if (scPos + packSize > view.availableBytes)
+                        {
+                            scan = view.availableBytes;
+                            break;
+                        }
+                        scan = scPos + packSize;
+                        continue;
+                    }
+                    if (scPos + 6u > view.availableBytes)
+                    {
+                        scan = view.availableBytes;
+                        break;
+                    }
+                    const uint16_t pktLen = view.readBe16(scPos + 4u);
+                    if (isSyncLengthPrefixedHeader(streamId))
+                    {
+                        const size_t next = scPos + 6u + static_cast<size_t>(pktLen);
+                        if (next > view.availableBytes)
+                        {
+                            scan = view.availableBytes;
+                            break;
+                        }
+                        scan = next;
+                        continue;
+                    }
+                    if (isSyncAudioStreamId(streamId))
+                    {
+                        if (pktLen == 0u || scPos + 6u + static_cast<size_t>(pktLen) > view.availableBytes)
+                        {
+                            pktStart = scPos;
+                            incompleteAudio = true;
+                            break;
+                        }
+                        pktStart = scPos;
+                        pktEnd = scPos + 6u + static_cast<size_t>(pktLen);
+                        audioStreamId = streamId;
+                        foundAudio = true;
+                        break;
+                    }
+                    if (isSyncVideoStreamId(streamId))
+                    {
+                        if (pktLen != 0u)
+                        {
+                            const size_t next = scPos + 6u + static_cast<size_t>(pktLen);
+                            if (next > view.availableBytes)
+                            {
+                                scan = view.availableBytes;
+                                break;
+                            }
+                            scan = next;
+                            continue;
+                        }
+                        scan = findSyncStartCode(view, scPos + 6u, view.availableBytes);
+                        continue;
+                    }
+                    if (pktLen != 0u && scPos + 6u + static_cast<size_t>(pktLen) <= view.availableBytes)
+                    {
+                        scan = scPos + 6u + static_cast<size_t>(pktLen);
+                    }
+                    else
+                    {
+                        scan = scPos + 3u;
+                    }
+                }
+
+                size_t prefixEnd = view.availableBytes;
+                if (foundAudio || (incompleteAudio && pktStart > cursor))
+                {
+                    prefixEnd = pktStart;
+                }
+                else if (sawProgramEnd)
+                {
+                    prefixEnd = scan;
+                }
+
+                if (prefixEnd > cursor)
+                {
+                    const uint32_t prefixLen = static_cast<uint32_t>(prefixEnd - cursor);
+                    std::vector<MpegStreamCallbackEvent> events;
+                    std::vector<uint32_t> completed;
+                    bool eofChanged = false;
+                    size_t decodedBefore = 0u;
+                    size_t decodedCount = 0u;
+                    const int32_t subConsumed = demuxRingSliceLocked(
+                        view, cursor, prefixLen, events, completed, eofChanged, decodedBefore, decodedCount);
+                    completeMpegWaits(runtime, mpegAddr, completed, eofChanged, decodedBefore, decodedCount);
+                    dispatchStreamCallbacksUnlocked(rdram, ctx, runtime, events);
+                    if (subConsumed <= 0)
+                    {
+                        return static_cast<int32_t>(cursor);
+                    }
+                    cursor += static_cast<size_t>(subConsumed);
+                    if (static_cast<uint32_t>(subConsumed) < prefixLen)
+                    {
+                        return static_cast<int32_t>(cursor);
+                    }
+                }
+
+                if (sawProgramEnd)
+                {
+                    std::vector<uint32_t> eofCompleted;
+                    bool eofChanged = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+                        g_mpeg_stub_state.endedMpegs.insert(mpegAddr);
+                        finalizeCdStreamEofUnlocked(eofCompleted, eofChanged);
+                    }
+                    completeMpegWaits(runtime, mpegAddr, eofCompleted, eofChanged, 0u, 0u);
+                    break;
+                }
+
+                if (!foundAudio)
+                {
+                    break;
+                }
+
+                const SyncPesHeaderInfo pes = parseSyncPesHeader(view, pktStart, pktEnd);
+                const size_t payloadStart = pes.payloadOffset;
+                const size_t payloadLen = (payloadStart < pktEnd) ? (pktEnd - payloadStart) : 0u;
+                bool accepted = true;
+                if (payloadLen > 0u)
+                {
+                    for (const auto &cb : audioCallbacks)
+                    {
+                        if (!syncAudioCallbackMatchesPacket(cb, view, audioStreamId, payloadStart, payloadLen))
+                        {
+                            continue;
+                        }
+                        if (invokeSyncAudioCallback(view, *ctx, cb, payloadStart, payloadLen, pes.pts90k, pes.dts90k) == 0)
+                        {
+                            accepted = false;
+                            break;
+                        }
+                    }
+                }
+                if (!accepted)
+                {
+                    return static_cast<int32_t>(cursor);
+                }
+
+                std::vector<MpegStreamCallbackEvent> pktEvents;
+                std::vector<uint32_t> pktCompleted;
+                bool pktEof = false;
+                size_t pktDecodedBefore = 0u;
+                size_t pktDecodedCount = 0u;
+                (void)demuxRingSliceLocked(
+                    view, pktStart, static_cast<uint32_t>(pktEnd - pktStart),
+                    pktEvents, pktCompleted, pktEof, pktDecodedBefore, pktDecodedCount);
+                completeMpegWaits(runtime, mpegAddr, pktCompleted, pktEof, pktDecodedBefore, pktDecodedCount);
+                cursor = pktEnd;
+            }
+            return static_cast<int32_t>(cursor);
         }
     }
 
@@ -1942,6 +2531,23 @@ namespace ps2_stubs
         g_mpeg_stub_state.initialized = true;
         (void)getPlaybackState(mpegAddr);
         const uint32_t handle = g_mpeg_stub_state.nextCallbackHandle++;
+        if (streamType == kMpegStrPCM || streamType == kMpegStrADPCM)
+        {
+            auto &list = g_mpeg_stub_state.syncAudioCallbacksByMpeg[mpegAddr];
+            auto it = std::find_if(list.begin(), list.end(), [&](const MpegRegisteredCallback &existing)
+                                   { return existing.type == streamType && existing.streamId == streamId; });
+            const MpegRegisteredCallback entry{streamType, streamId, callbackFunc, callbackData, handle, true};
+            if (it != list.end())
+            {
+                *it = entry;
+            }
+            else
+            {
+                list.push_back(entry);
+            }
+            setReturnU32(ctx, 0u);
+            return;
+        }
         g_mpeg_stub_state.callbacksByMpeg[mpegAddr].push_back(
             MpegRegisteredCallback{streamType, streamId, callbackFunc, callbackData, handle, true});
         setReturnU32(ctx, 0u);
@@ -2000,6 +2606,8 @@ namespace ps2_stubs
 
         {
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            g_mpeg_stub_state.syncAudioCallbacksByMpeg.erase(param_1);
+            g_mpeg_stub_state.endedMpegs.erase(param_1);
             getPlaybackState(param_1) = makeFreshPlaybackState();
         }
 
@@ -2070,6 +2678,8 @@ namespace ps2_stubs
         {
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
             g_mpeg_stub_state.callbacksByMpeg.erase(mpegAddr);
+            g_mpeg_stub_state.syncAudioCallbacksByMpeg.erase(mpegAddr);
+            g_mpeg_stub_state.endedMpegs.erase(mpegAddr);
             g_mpeg_stub_state.playbackByMpeg.erase(mpegAddr);
         }
         runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, mpegAddr, KE_WAIT_DELETE);
@@ -2164,6 +2774,28 @@ namespace ps2_stubs
         const uint32_t availableBytes = getRegU32(ctx, 6);
         const uint32_t ringBaseAddr = getRegU32(ctx, 7);
         const uint32_t ringSize = readAbiArg4(rdram, ctx);
+
+        if (rdram != nullptr && runtime != nullptr && availableBytes > 0u)
+        {
+            std::vector<MpegRegisteredCallback> syncAudioCallbacks;
+            bool streamEnded = false;
+            {
+                std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+                streamEnded = g_mpeg_stub_state.endedMpegs.find(mpegAddr) != g_mpeg_stub_state.endedMpegs.end();
+                auto it = g_mpeg_stub_state.syncAudioCallbacksByMpeg.find(mpegAddr);
+                if (it != g_mpeg_stub_state.syncAudioCallbacksByMpeg.end())
+                {
+                    syncAudioCallbacks = it->second;
+                }
+            }
+            if (!streamEnded && !syncAudioCallbacks.empty())
+            {
+                const int32_t consumedSync = demuxPssRingWithSyncAudio(
+                    rdram, ctx, runtime, mpegAddr, dataAddr, availableBytes, ringBaseAddr, ringSize, syncAudioCallbacks);
+                setReturnS32(ctx, consumedSync);
+                return;
+            }
+        }
 
         std::vector<MpegStreamCallbackEvent> callbackEvents;
         std::vector<uint32_t> completedMpegIds;
@@ -2505,6 +3137,7 @@ namespace ps2_stubs
         const uint32_t param_1 = getRegU32(ctx, 4);
         {
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            g_mpeg_stub_state.endedMpegs.erase(param_1);
             MpegPlaybackState &playback = getPlaybackState(param_1);
             MpegPlaybackState resetState = makeFreshPlaybackStatePreservingConfig(playback);
             if (playback.streamEnded || playback.decoderFailed)

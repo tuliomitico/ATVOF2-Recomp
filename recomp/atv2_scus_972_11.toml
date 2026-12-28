@@ -80,6 +80,7 @@ stubs = [
   "sceMpegGetPictureRAW8@0x003583E0",
   "sceMpegGetPictureRAW8xy@0x00358428",
   "sceMpegGetDecodeMode@0x00358490",
+  "sceMpegIsEnd@0x003584B0",
   "sceMpegReset@0x003584D0",
   "sceMpegClearRefBuff@0x00358520",
   "sceMpegAddCallback@0x00358578",
