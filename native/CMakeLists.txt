@@ -86,7 +86,7 @@ if(ATV2_GENERATED_SOURCES)
         UNITY_BUILD_BATCH_SIZE 64
     )
     target_include_directories(atv2_generated PRIVATE ${ATV2_COMMON_INCLUDES})
-    target_compile_options(atv2_generated PRIVATE -O1 ${ATV2_STRICT_FLAGS})
+    target_compile_options(atv2_generated PRIVATE -O2 ${ATV2_STRICT_FLAGS})
     target_precompile_headers(atv2_generated PRIVATE
         <stdexcept>
         <ps2_runtime_macros.h>
