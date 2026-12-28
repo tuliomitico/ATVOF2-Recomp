@@ -382,6 +382,11 @@ namespace
         }
         return out;
     }
+
+    static const bool g_perfLogEnabled = std::getenv("PS2X_PERF_LOG") != nullptr;
+    static std::atomic<uint64_t> g_perfVu1Calls{0u};
+    static std::atomic<uint64_t> g_perfVu1Ns{0u};
+    static ps2_vu1::FastVU1Interpreter *g_perfFastVu1 = nullptr;
 }
 
 static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
@@ -402,7 +407,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     // scripted run's log shows where the game drops below full speed. The same line counts
     // all-black frames latched for display (a black flash a player reports is one of these)
     // and the host audio ring's underruns and latency drops (audible as skips or crackle).
-    static const bool s_perfLog = std::getenv("PS2X_PERF_LOG") != nullptr;
+    static const bool s_perfLog = g_perfLogEnabled;
     static uint32_t s_blackFrames = 0u;
     static uint64_t s_lastBlackTick = 0u;
     static uint32_t s_lastBlackDisplayFbp = 0u;
@@ -424,11 +429,15 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                 const uint64_t underruns = spu2AudioUnderruns();
                 const uint64_t audioDrops = spu2AudioLatencyDroppedFrames();
                 const uint64_t pushed = spu2AudioPushedFrames();
+                const uint64_t vu1Calls = g_perfVu1Calls.exchange(0u, std::memory_order_relaxed);
+                const uint64_t vu1Ns = g_perfVu1Ns.exchange(0u, std::memory_order_relaxed);
                 std::fprintf(stderr,
-                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
+                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f vu1_ms/s=%.1f vu1_calls/s=%.0f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
                              static_cast<unsigned long long>(currentTick),
                              static_cast<double>(currentTick - s_lastTick) / elapsed,
                              static_cast<double>(s_hostFrames) / elapsed,
+                             (static_cast<double>(vu1Ns) * 1e-6) / elapsed,
+                             static_cast<double>(vu1Calls) / elapsed,
                              s_blackFrames,
                              static_cast<unsigned long long>(s_lastBlackTick),
                              s_lastBlackDisplayFbp,
@@ -436,6 +445,23 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                              static_cast<double>(pushed - s_lastPushed) / elapsed,
                              static_cast<unsigned long long>(underruns - s_lastUnderruns),
                              static_cast<unsigned long long>(audioDrops - s_lastAudioDrops));
+                if (g_perfFastVu1)
+                {
+                    const auto vp = g_perfFastVu1->take_perf_stats();
+                    const double inv = 1.0 / elapsed;
+                    std::fprintf(stderr,
+                                 "[vu1] xgkick_ms/s=%.1f pure_vu1_ms/s=%.1f flag_fb/s=%.0f(last_pc=0x%x) jit_ent/s=%.0f interp/s=%.0f xgsync/s=%.0f efu/s=%.0f clip/s=%.0f lslow/s=%.0f\n",
+                                 (static_cast<double>(vp.xgkick_ns) * 1e-6) * inv,
+                                 (static_cast<double>(vu1Ns > vp.xgkick_ns ? (vu1Ns - vp.xgkick_ns) : 0u) * 1e-6) * inv,
+                                 static_cast<double>(vp.flag_fallback_calls) * inv,
+                                 vp.top_flag_pc,
+                                 static_cast<double>(vp.jit_entries) * inv,
+                                 static_cast<double>(vp.interp_steps) * inv,
+                                 static_cast<double>(vp.xgkick_syncs) * inv,
+                                 static_cast<double>(vp.efu_calls) * inv,
+                                 static_cast<double>(vp.clip_calls) * inv,
+                                 static_cast<double>(vp.lower_slow_calls) * inv);
+                }
                 s_lastReport = now;
                 s_lastTick = currentTick;
                 s_hostFrames = 0u;
@@ -595,6 +621,7 @@ PS2Runtime::PS2Runtime()
     if (!fastVu1Setting || fastVu1Setting[0] != '0')
     {
         m_fastVu1 = std::make_unique<ps2_vu1::FastVU1Interpreter>();
+        g_perfFastVu1 = m_fastVu1.get();
     }
 }
 
@@ -775,6 +802,9 @@ bool PS2Runtime::syncCoreSubsystems()
                                      const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
                                      bool stoppedByD = false;
                                      bool stoppedByT = false;
+                                     const auto vu1T0 = g_perfLogEnabled
+                                                            ? std::chrono::steady_clock::now()
+                                                            : std::chrono::steady_clock::time_point{};
                                      if (m_fastVu1)
                                      {
                                          m_fastVu1->state().dBitEnabled = dBit;
@@ -795,6 +825,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                          stoppedByD = m_vu1.state().stoppedByD;
                                          stoppedByT = m_vu1.state().stoppedByT;
                                      }
+                                     if (g_perfLogEnabled)
+                                     {
+                                         const auto vu1T1 = std::chrono::steady_clock::now();
+                                         g_perfVu1Calls.fetch_add(1u, std::memory_order_relaxed);
+                                         g_perfVu1Ns.fetch_add(
+                                             static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(vu1T1 - vu1T0).count()),
+                                             std::memory_order_relaxed);
+                                     }
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                          (stoppedByD ? 0x0200u : 0u) |
@@ -810,6 +848,9 @@ bool PS2Runtime::syncCoreSubsystems()
                                      const bool tBit = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
                                      bool stoppedByD = false;
                                      bool stoppedByT = false;
+                                     const auto vu1T0 = g_perfLogEnabled
+                                                            ? std::chrono::steady_clock::now()
+                                                            : std::chrono::steady_clock::time_point{};
                                      if (m_fastVu1)
                                      {
                                          m_fastVu1->state().dBitEnabled = dBit;
@@ -829,6 +870,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                                       m_gs, &m_memory, top, itop, 65536);
                                          stoppedByD = m_vu1.state().stoppedByD;
                                          stoppedByT = m_vu1.state().stoppedByT;
+                                     }
+                                     if (g_perfLogEnabled)
+                                     {
+                                         const auto vu1T1 = std::chrono::steady_clock::now();
+                                         g_perfVu1Calls.fetch_add(1u, std::memory_order_relaxed);
+                                         g_perfVu1Ns.fetch_add(
+                                             static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(vu1T1 - vu1T0).count()),
+                                             std::memory_order_relaxed);
                                      }
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
