@@ -188,6 +188,8 @@ private:
     GSContext m_ctx[2];
     GSDrawState m_cachedDrawState[2]{};
     bool m_drawStateDirty[2]{true, true};
+    bool m_submitBatchStateValid = false;
+    uint32_t m_submitBatchContext = 0u;
     GSPrimitiveBatch m_submitBatch{};
     GSPrimReg m_prim{};
     GSPrimReg m_primRegister{};

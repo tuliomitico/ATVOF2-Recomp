@@ -190,6 +190,8 @@ void GS::reset()
     }
     m_drawStateDirty[0] = true;
     m_drawStateDirty[1] = true;
+    m_submitBatchStateValid = false;
+    m_submitBatchContext = 0u;
     m_submitBatch = {};
 }
 
@@ -700,16 +702,135 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 
         if (flg == GIF_FMT_PACKED)
         {
-            for (uint32_t loop = 0; loop < nloop; ++loop)
+            // Fast path for the ubiquitous VU1 PATH1 3-register vertex streams:
+            // ST(2) + RGBAQ(1) + XYZF2(4) [0x412] or XYZ2(5) [0x512].
+            const uint32_t reg3 = static_cast<uint32_t>(tagHi & 0xFFFu);
+            const bool isFastTriStream =
+                nreg == 3u && nloop > 0u &&
+                (reg3 == 0x412u || reg3 == 0x512u) &&
+                (m_prim.type == GS_PRIM_TRISTRIP ||
+                 m_prim.type == GS_PRIM_TRIANGLE) &&
+                m_vtxCount >= 0 && m_vtxCount < 3 &&
+                (static_cast<uint64_t>(nloop) * 48ull <=
+                 static_cast<uint64_t>(sizeBytes - offset)) &&
+                m_debugHistoryPaused;
+            if (__builtin_expect(isFastTriStream, 1))
             {
-                for (uint32_t r = 0; r < nreg; ++r)
+                const bool isXyzf2 = (reg3 == 0x412u);
+                const bool isStrip = (m_prim.type == GS_PRIM_TRISTRIP);
+                const uint32_t ci = m_prim.ctxt ? 1u : 0u;
+                if (__builtin_expect(m_drawStateDirty[ci], 0))
+                    rebuildCachedDrawStateUnlocked(ci);
+                if (__builtin_expect(!m_submitBatchStateValid ||
+                                         m_submitBatchContext != ci,
+                                     0))
                 {
-                    if (offset + 16 > sizeBytes)
-                        return;
-                    uint64_t lo = loadLE64(data + offset);
-                    uint64_t hi = loadLE64(data + offset + 8);
-                    offset += 16;
-                    writeRegisterPacked(regs[r], lo, hi);
+                    m_submitBatch.state = m_cachedDrawState[ci];
+                    m_submitBatchStateValid = true;
+                    m_submitBatchContext = ci;
+                }
+                m_submitBatch.vertexCount = 3u;
+                const uint16_t curU = m_curU;
+                const uint16_t curV = m_curV;
+                const uint8_t curFog = m_curFog;
+                const uint8_t *p = data + offset;
+                offset += nloop * 48u;
+
+                GSVertex lastVtx{};
+                for (uint32_t loop = 0u; loop < nloop; ++loop, p += 48u)
+                {
+                    const uint64_t stLo = loadLE64(p);
+                    const uint64_t stHi = loadLE64(p + 8u);
+                    const uint64_t colLo = loadLE64(p + 16u);
+                    const uint64_t colHi = loadLE64(p + 24u);
+                    const uint64_t xyzLo = loadLE64(p + 32u);
+                    const uint64_t xyzHi = loadLE64(p + 40u);
+
+                    uint32_t sBits = static_cast<uint32_t>(stLo);
+                    uint32_t tBits = static_cast<uint32_t>(stLo >> 32);
+                    uint32_t qBits = static_cast<uint32_t>(stHi);
+                    float sVal, tVal, qVal;
+                    std::memcpy(&sVal, &sBits, 4u);
+                    std::memcpy(&tVal, &tBits, 4u);
+                    std::memcpy(&qVal, &qBits, 4u);
+                    if (qVal == 0.0f)
+                        qVal = 1.0f;
+
+                    GSVertex &vtx = m_vtxQueue[m_vtxCount];
+                    vtx.x = static_cast<float>(static_cast<uint16_t>(xyzLo)) *
+                            0.0625f;
+                    vtx.y = static_cast<float>(
+                                static_cast<uint16_t>(xyzLo >> 32)) *
+                            0.0625f;
+                    vtx.z = isXyzf2
+                                ? static_cast<double>(
+                                      static_cast<uint32_t>((xyzHi >> 4) &
+                                                            0xFFFFFFu))
+                                : static_cast<double>(
+                                      static_cast<uint32_t>(xyzHi));
+                    vtx.r = static_cast<uint8_t>(colLo & 0xFFu);
+                    vtx.g = static_cast<uint8_t>((colLo >> 32) & 0xFFu);
+                    vtx.b = static_cast<uint8_t>(colHi & 0xFFu);
+                    vtx.a = static_cast<uint8_t>((colHi >> 32) & 0xFFu);
+                    vtx.q = qVal;
+                    vtx.s = sVal;
+                    vtx.t = tVal;
+                    vtx.u = curU;
+                    vtx.v = curV;
+                    vtx.fog = isXyzf2
+                                  ? static_cast<uint8_t>((xyzHi >> 36) & 0xFFu)
+                                  : curFog;
+                    lastVtx = vtx;
+
+                    ++m_vtxCount;
+                    ++m_vtxIndex;
+                    if (m_vtxCount >= 3)
+                    {
+                        const bool drawing = ((xyzHi >> 47) & 1u) == 0u;
+                        if (drawing)
+                        {
+                            m_submitBatch.vertices[0] = m_vtxQueue[0];
+                            m_submitBatch.vertices[1] = m_vtxQueue[1];
+                            m_submitBatch.vertices[2] = m_vtxQueue[2];
+                            if (__builtin_expect(m_hasPreferredDisplaySource,
+                                                 0))
+                                updatePreferredDisplaySourceForDraw(
+                                    m_submitBatch);
+                            m_backend->Submit(m_submitBatch);
+                        }
+                        if (isStrip)
+                        {
+                            m_vtxQueue[0] = m_vtxQueue[1];
+                            m_vtxQueue[1] = m_vtxQueue[2];
+                            m_vtxCount = 2;
+                        }
+                        else
+                        {
+                            m_vtxCount = 0;
+                        }
+                    }
+                }
+                m_curS = lastVtx.s;
+                m_curT = lastVtx.t;
+                m_curQ = lastVtx.q;
+                m_curR = lastVtx.r;
+                m_curG = lastVtx.g;
+                m_curB = lastVtx.b;
+                m_curA = lastVtx.a;
+            }
+            else
+            {
+                for (uint32_t loop = 0; loop < nloop; ++loop)
+                {
+                    for (uint32_t r = 0; r < nreg; ++r)
+                    {
+                        if (offset + 16 > sizeBytes)
+                            return;
+                        uint64_t lo = loadLE64(data + offset);
+                        uint64_t hi = loadLE64(data + offset + 8);
+                        offset += 16;
+                        writeRegisterPacked(regs[r], lo, hi);
+                    }
                 }
             }
         }
@@ -1616,13 +1737,20 @@ void GS::vertexKick(bool drawing)
         const uint32_t ci = m_prim.ctxt ? 1u : 0u;
         if (__builtin_expect(m_drawStateDirty[ci], 0))
             rebuildCachedDrawStateUnlocked(ci);
+        if (__builtin_expect(!m_submitBatchStateValid || m_submitBatchContext != ci, 0))
+        {
+            m_submitBatch.state = m_cachedDrawState[ci];
+            m_submitBatchStateValid = true;
+            m_submitBatchContext = ci;
+        }
         m_submitBatch.vertexCount = static_cast<uint8_t>(std::min(needed, 3));
         for (int i = 0; i < m_submitBatch.vertexCount; ++i)
             m_submitBatch.vertices[static_cast<size_t>(i)] = m_vtxQueue[i];
-        m_submitBatch.state = m_cachedDrawState[ci];
-        updatePreferredDisplaySourceForDraw(m_submitBatch);
+        if (__builtin_expect(m_hasPreferredDisplaySource || m_prim.type == GS_PRIM_SPRITE, 0))
+            updatePreferredDisplaySourceForDraw(m_submitBatch);
         m_backend->Submit(m_submitBatch);
-        recordDrawDebugEventUnlocked(needed);
+        if (__builtin_expect(!m_debugHistoryPaused, 0))
+            recordDrawDebugEventUnlocked(needed);
     }
 
     switch (m_prim.type)
@@ -1741,6 +1869,8 @@ void GS::rebuildCachedDrawStateUnlocked(uint32_t ci)
     const uint8_t mmin = static_cast<uint8_t>((tex1 >> 6u) & 0x7u);
     s.linearFilter = mmag != 0u || mmin == 1u || (mmin & 0x4u) != 0u;
     m_drawStateDirty[ci] = false;
+    if (m_submitBatchContext == ci)
+        m_submitBatchStateValid = false;
 }
 
 GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
