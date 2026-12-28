@@ -1,0 +1,84 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+struct ClutLoadOp {
+    uint cbp;
+    uint cpsm;
+    uint csm;
+    uint csa;
+    uint sourcePsm;
+    uint cbw;
+    uint cou;
+    uint cov;
+    uint dstSlot;
+};
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, set = 0, binding = 2) coherent buffer HwClutBuf { uint hwClut[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer ClutSnapBuf { uint clutSnapshots[]; };
+layout(std430, set = 0, binding = 7) readonly buffer ClutOpsBuf { ClutLoadOp ops[]; };
+
+#include "gs_vram_common.glsl"
+
+layout(push_constant) uniform ClutBatchPC {
+    uint opStart;
+    uint opCount;
+} pc;
+
+// Unpacked 512 x uint16 in shared memory: eliminates atomicCompSwap contention.
+shared uint s_hwClut16[512];
+
+void main() {
+    uint entry = gl_LocalInvocationID.x;
+    uint initWord = hwClut[entry];
+    s_hwClut16[entry * 2u]      = initWord & 0xFFFFu;
+    s_hwClut16[entry * 2u + 1u] = (initWord >> 16u) & 0xFFFFu;
+    barrier();
+
+    for (uint i = 0u; i < pc.opCount; ++i) {
+        ClutLoadOp op = ops[pc.opStart + i];
+        bool fourBit = (op.sourcePsm == GS_PSM_T4 || op.sourcePsm == GS_PSM_T4HL || op.sourcePsm == GS_PSM_T4HH);
+        bool sixteenBit = (op.cpsm == GS_PSM_CT16 || op.cpsm == GS_PSM_CT16S);
+        bool thirtyTwoBit = (op.cpsm == GS_PSM_CT32 || op.cpsm == GS_PSM_CT24);
+
+        uint entryCount = fourBit ? 16u : 256u;
+        uint csaMask = sixteenBit ? 0x1Fu : 0x0Fu;
+        uint dstBase = (op.csa & csaMask) << 4u;
+        bool loadCsm1Suffix = (op.csm == 0u) && thirtyTwoBit && !fourBit;
+        uint firstEntry = loadCsm1Suffix ? dstBase : 0u;
+
+        if ((sixteenBit || thirtyTwoBit) && entry >= firstEntry && entry < entryCount) {
+            uint sx = 0u;
+            uint sy = 0u;
+            uint sw = 1u;
+            if (op.csm == 0u) {
+                uint srcIdx = swizzleClutIndexCsm1(entry);
+                sx = srcIdx & 0x0Fu;
+                sy = srcIdx >> 4u;
+            } else {
+                sw = (op.cbw != 0u) ? op.cbw : 1u;
+                sx = (op.cou << 4u) + entry;
+                sy = op.cov;
+            }
+            uint raw = vramReadPsm(op.cpsm, op.cbp, sw, sx, sy);
+            uint dst = (loadCsm1Suffix ? entry : (dstBase + entry)) & (sixteenBit ? 0x1FFu : 0x0FFu);
+            if (sixteenBit) {
+                s_hwClut16[dst] = raw & 0xFFFFu;
+            } else {
+                s_hwClut16[dst]        = raw & 0xFFFFu;
+                s_hwClut16[dst + 256u] = (raw >> 16u) & 0xFFFFu;
+            }
+        }
+        barrier();
+
+        clutSnapshots[op.dstSlot * 256u + entry] =
+            (s_hwClut16[entry * 2u] & 0xFFFFu) |
+            ((s_hwClut16[entry * 2u + 1u] & 0xFFFFu) << 16u);
+        barrier();
+    }
+
+    hwClut[entry] = (s_hwClut16[entry * 2u] & 0xFFFFu) |
+                    ((s_hwClut16[entry * 2u + 1u] & 0xFFFFu) << 16u);
+}

@@ -1,0 +1,114 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer PresentBuf { uint presentPixels[]; };
+
+#include "gs_vram_common.glsl"
+
+const uint kHostFrameWidth = 640u;
+
+layout(push_constant) uniform PresentPC {
+    uint width;
+    uint height;
+    uint crtFlags;      // bit0=valid1, bit1=valid2, bit2=mmod, bit3=amod, bit4=slbg
+    uint pmodeAlpBgRgb; // alp(0..7), bgR(8..15), bgG(16..23), bgB(24..31)
+    uint fbp1;          // already in blocks
+    uint fbw1;
+    uint psm1;
+    uint origin1XY;     // x | (y << 16)
+    uint size1WH;       // w | (h << 16)
+    uint fbp2;          // already in blocks
+    uint fbw2;
+    uint psm2;
+    uint origin2XY;
+    uint size2WH;
+} pc;
+
+uvec4 readDisplayPixel(uint fbpBlocks, uint fbw, uint psm, uint x, uint y, bool preserveAlpha) {
+    uint effFbw = (fbw != 0u) ? fbw : (kHostFrameWidth / 64u);
+    if (psm == GS_PSM_CT32 || psm == GS_PSM_CT24) {
+        uint c = vramReadPsm(psm, fbpBlocks, effFbw, x, y);
+        uint r = c & 0xFFu;
+        uint g = (c >> 8u) & 0xFFu;
+        uint b = (c >> 16u) & 0xFFu;
+        uint a = (preserveAlpha && psm != GS_PSM_CT24) ? ((c >> 24u) & 0xFFu) : 255u;
+        return uvec4(r, g, b, a);
+    } else if (psm == GS_PSM_CT16 || psm == GS_PSM_CT16S) {
+        uint c = vramReadPsm(psm, fbpBlocks, effFbw, x, y);
+        uint r = c & 31u;
+        uint g = (c >> 5u) & 31u;
+        uint b = (c >> 10u) & 31u;
+        uint r8 = (r << 3u) | (r >> 2u);
+        uint g8 = (g << 3u) | (g >> 2u);
+        uint b8 = (b << 3u) | (b >> 2u);
+        uint a8 = preserveAlpha ? (((c & 0x8000u) != 0u) ? 0x80u : 0u) : 255u;
+        return uvec4(r8, g8, b8, a8);
+    }
+    return uvec4(0u, 0u, 0u, 255u);
+}
+
+uint blendChannel(uint src, uint dst, uint factor) {
+    int delta = int(src) - int(dst);
+    int res = int(dst) + ((delta * int(factor)) / 255);
+    return uint(clamp(res, 0, 255));
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    bool valid1 = (pc.crtFlags & 1u) != 0u;
+    bool valid2 = (pc.crtFlags & 2u) != 0u;
+    uvec4 outColor = uvec4(0u, 0u, 0u, 255u);
+
+    if (valid1 && valid2) {
+        bool mmod = (pc.crtFlags & 4u) != 0u;
+        bool slbg = (pc.crtFlags & 16u) != 0u;
+        uint alp  = pc.pmodeAlpBgRgb & 0xFFu;
+        uvec4 dst = uvec4((pc.pmodeAlpBgRgb >> 8u) & 0xFFu,
+                          (pc.pmodeAlpBgRgb >> 16u) & 0xFFu,
+                          (pc.pmodeAlpBgRgb >> 24u) & 0xFFu,
+                          alp);
+        uint w2 = pc.size2WH & 0xFFFFu;
+        uint h2 = pc.size2WH >> 16u;
+        if (!slbg && x < w2 && y < h2) {
+            uint ox2 = pc.origin2XY & 0xFFFFu;
+            uint oy2 = pc.origin2XY >> 16u;
+            dst = readDisplayPixel(pc.fbp2, pc.fbw2, pc.psm2, ox2 + x, oy2 + y, true);
+        }
+        uint w1 = pc.size1WH & 0xFFFFu;
+        uint h1 = pc.size1WH >> 16u;
+        if (x < w1 && y < h1) {
+            uint ox1 = pc.origin1XY & 0xFFFFu;
+            uint oy1 = pc.origin1XY >> 16u;
+            uvec4 src = readDisplayPixel(pc.fbp1, pc.fbw1, pc.psm1, ox1 + x, oy1 + y, true);
+            uint factor = mmod ? alp : min(255u, src.a * 2u);
+            outColor.r = blendChannel(src.r, dst.r, factor);
+            outColor.g = blendChannel(src.g, dst.g, factor);
+            outColor.b = blendChannel(src.b, dst.b, factor);
+            outColor.a = 255u;
+        } else {
+            outColor = uvec4(dst.rgb, 255u);
+        }
+    } else if (valid1) {
+        uint ox1 = pc.origin1XY & 0xFFFFu;
+        uint oy1 = pc.origin1XY >> 16u;
+        outColor = readDisplayPixel(pc.fbp1, pc.fbw1, pc.psm1, ox1 + x, oy1 + y, false);
+        outColor.a = 255u;
+    } else if (valid2) {
+        uint ox2 = pc.origin2XY & 0xFFFFu;
+        uint oy2 = pc.origin2XY >> 16u;
+        outColor = readDisplayPixel(pc.fbp2, pc.fbw2, pc.psm2, ox2 + x, oy2 + y, false);
+        outColor.a = 255u;
+    }
+
+    presentPixels[y * kHostFrameWidth + x] =
+        (outColor.r & 0xFFu) |
+        ((outColor.g & 0xFFu) << 8u) |
+        ((outColor.b & 0xFFu) << 16u) |
+        (0xFFu << 24u);
+}

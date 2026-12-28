@@ -1,0 +1,43 @@
+# Converts a compiled SPIR-V binary into a C++ header containing a uint32_t array.
+# Invoked by CMake custom commands with -DINPUT_SPV=... -DOUTPUT_HEADER=... -DARRAY_NAME=...
+
+file(READ "${INPUT_SPV}" HEX_DATA HEX)
+string(LENGTH "${HEX_DATA}" HEX_LEN)
+
+math(EXPR WORD_COUNT "${HEX_LEN} / 8")
+set(HEADER_LINES "#pragma once\n#include <cstdint>\n#include <cstddef>\n\nnamespace ps2_gs_vk::spirv {\n")
+string(APPEND HEADER_LINES "inline constexpr uint32_t ${ARRAY_NAME}[${WORD_COUNT}] = {\n")
+
+set(IDX 0)
+set(COL 0)
+set(CHUNK "")
+while(IDX LESS HEX_LEN)
+    string(SUBSTRING "${HEX_DATA}" ${IDX} 8 WORD_HEX)
+    string(SUBSTRING "${WORD_HEX}" 0 2 B0)
+    string(SUBSTRING "${WORD_HEX}" 2 2 B1)
+    string(SUBSTRING "${WORD_HEX}" 4 2 B2)
+    string(SUBSTRING "${WORD_HEX}" 6 2 B3)
+    if(COL EQUAL 0)
+        string(APPEND CHUNK "    0x${B3}${B2}${B1}${B0}u,")
+    else()
+        string(APPEND CHUNK " 0x${B3}${B2}${B1}${B0}u,")
+    endif()
+    math(EXPR COL "${COL} + 1")
+    if(COL EQUAL 8)
+        string(APPEND CHUNK "\n")
+        set(COL 0)
+        string(LENGTH "${CHUNK}" CHUNK_LEN)
+        if(CHUNK_LEN GREATER 16384)
+            string(APPEND HEADER_LINES "${CHUNK}")
+            set(CHUNK "")
+        endif()
+    endif()
+    math(EXPR IDX "${IDX} + 8")
+endwhile()
+
+if(NOT CHUNK STREQUAL "")
+    string(APPEND HEADER_LINES "${CHUNK}\n")
+endif()
+string(APPEND HEADER_LINES "};\n}  // namespace ps2_gs_vk::spirv\n")
+
+file(WRITE "${OUTPUT_HEADER}" "${HEADER_LINES}")

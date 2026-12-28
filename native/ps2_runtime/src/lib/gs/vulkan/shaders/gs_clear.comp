@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+
+#include "gs_vram_common.glsl"
+
+layout(push_constant) uniform ClearPC {
+    uint fbp;
+    uint fbw;
+    uint fpsm;
+    uint fbmsk;
+    uint x0;
+    uint y0;
+    uint x1;
+    uint y1;
+    uint sourcePixel;
+} pc;
+
+void main() {
+    uint x = pc.x0 + gl_GlobalInvocationID.x;
+    uint y = pc.y0 + gl_GlobalInvocationID.y;
+    if (x > pc.x1 || y > pc.y1) return;
+
+    uint pixel = pc.sourcePixel;
+    if (pc.fbmsk != 0u) {
+        uint old = vramReadPsm(pc.fpsm, pc.fbp, pc.fbw, x, y);
+        pixel = (pixel & ~pc.fbmsk) | (old & pc.fbmsk);
+    }
+    if (pc.fpsm == GS_PSM_CT16 || pc.fpsm == GS_PSM_CT16S) {
+        pixel &= 0xFFFFu;
+    }
+    vramWritePsm(pc.fpsm, pc.fbp, pc.fbw, x, y, pixel);
+}

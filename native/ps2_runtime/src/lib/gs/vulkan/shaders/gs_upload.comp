@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, set = 0, binding = 5) readonly buffer UploadBuf { uint uploadWords[]; };
+
+#include "gs_vram_common.glsl"
+
+layout(push_constant) uniform UploadPC {
+    uint dbp;
+    uint dbw;
+    uint dpsm;
+    uint dsax;
+    uint dsay;
+    uint rrw;
+    uint startPixel;
+    uint pixelCount;
+    uint srcByteOffset;
+    uint srcNibbleOffset;
+} pc;
+
+uint readSrcByte(uint byteIdx) {
+    uint w = uploadWords[byteIdx >> 2u];
+    return (w >> ((byteIdx & 3u) * 8u)) & 0xFFu;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.pixelCount) return;
+
+    uint pixel = pc.startPixel + idx;
+    uint x = pc.dsax + (pixel % pc.rrw);
+    uint y = pc.dsay + (pixel / pc.rrw);
+
+    uint val = 0u;
+    if (pc.dpsm == GS_PSM_CT32 || pc.dpsm == GS_PSM_Z32) {
+        uint bo = pc.srcByteOffset + idx * 4u;
+        if ((bo & 3u) == 0u) {
+            val = uploadWords[bo >> 2u];
+        } else {
+            val = readSrcByte(bo) | (readSrcByte(bo + 1u) << 8u) |
+                  (readSrcByte(bo + 2u) << 16u) | (readSrcByte(bo + 3u) << 24u);
+        }
+    } else if (pc.dpsm == GS_PSM_CT24 || pc.dpsm == GS_PSM_Z24) {
+        uint bo = pc.srcByteOffset + idx * 3u;
+        val = readSrcByte(bo) | (readSrcByte(bo + 1u) << 8u) |
+              (readSrcByte(bo + 2u) << 16u);
+    } else if (pc.dpsm == GS_PSM_CT16 || pc.dpsm == GS_PSM_CT16S ||
+               pc.dpsm == GS_PSM_Z16 || pc.dpsm == GS_PSM_Z16S) {
+        uint bo = pc.srcByteOffset + idx * 2u;
+        val = readSrcByte(bo) | (readSrcByte(bo + 1u) << 8u);
+    } else if (pc.dpsm == GS_PSM_T8 || pc.dpsm == GS_PSM_T8H) {
+        val = readSrcByte(pc.srcByteOffset + idx);
+    } else if (pc.dpsm == GS_PSM_T4 || pc.dpsm == GS_PSM_T4HL || pc.dpsm == GS_PSM_T4HH) {
+        uint nib = pc.srcNibbleOffset + idx;
+        uint b = readSrcByte(pc.srcByteOffset + (nib >> 1u));
+        val = (b >> ((nib & 1u) * 4u)) & 0x0Fu;
+    }
+
+    vramWritePsm(pc.dpsm, pc.dbp, pc.dbw, x, y, val);
+}

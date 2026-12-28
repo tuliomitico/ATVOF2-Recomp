@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer ReadbackBuf { uint outPixels[]; };
+
+#include "gs_vram_common.glsl"
+
+layout(push_constant) uniform ReadbackL2HPC {
+    uint sbp;
+    uint sbw;
+    uint spsm;
+    uint ssax;
+    uint ssay;
+    uint rrw;
+    uint rrh;
+} pc;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.rrw || y >= pc.rrh) return;
+    outPixels[y * pc.rrw + x] =
+        vramReadPsm(pc.spsm, pc.sbp, pc.sbw, pc.ssax + x, pc.ssay + y);
+}

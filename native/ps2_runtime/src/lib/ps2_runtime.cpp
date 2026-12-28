@@ -6,6 +6,8 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_fast_async_backend.h"
+#include "runtime/gs/gs_vulkan_backend.h"
+#include "runtime/gs/gs_opengl_backend.h"
 #include "runtime/vu/vu1_fast.h"
 #include "runtime/ee_scheduler.h"
 #include "ThreadNaming.h"
@@ -2552,11 +2554,56 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
-    // Use the optimized GS raster backend directly; PS2X_GS_ASYNC=0 keeps drawing on the game thread.
+    // Backend selection: default Vulkan -> OpenGL 4.2 -> CPU.
+    // PS2X_GS_BACKEND=opengl|gl skips Vulkan and uses OpenGL 4.2 -> CPU.
+    // PS2X_GS_BACKEND=cpu forces CPU FastAsyncGSBackend.
     {
-        const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
-        const bool wantAsync = (!asyncSetting || asyncSetting[0] != '0');
-        m_gs.setRasterBackend(createFastAsyncGSBackend(&m_memory.gs(), wantAsync));
+        const char *backendSetting = std::getenv("PS2X_GS_BACKEND");
+        const bool forceCpu = (backendSetting && std::strcmp(backendSetting, "cpu") == 0);
+        const bool forceOpenGL =
+            (backendSetting &&
+             (std::strcmp(backendSetting, "opengl") == 0 ||
+              std::strcmp(backendSetting, "gl") == 0));
+        std::unique_ptr<GSRasterBackend> chosenBackend;
+#if defined(PS2X_HAS_VULKAN_GS) && PS2X_HAS_VULKAN_GS
+        if (!forceCpu && !forceOpenGL)
+        {
+            chosenBackend = createVulkanGSBackend(&m_memory.gs());
+            if (chosenBackend)
+            {
+                std::cout << "[GS] Active raster backend: Vulkan GPU (unified 4 MiB SSBO + pixel interlock)" << std::endl;
+            }
+            else
+            {
+                std::cout << "[GS] Vulkan GPU backend unavailable; trying OpenGL 4.2 fallback" << std::endl;
+            }
+        }
+#endif
+#if defined(PS2X_HAS_OPENGL_GS) && PS2X_HAS_OPENGL_GS
+        if (!chosenBackend && !forceCpu)
+        {
+            chosenBackend = createOpenGLGSBackend(&m_memory.gs());
+            if (chosenBackend)
+            {
+                std::cout << "[GS] Active raster backend: OpenGL 4.2 Core GPU (unified 4 MiB imageBuffer)" << std::endl;
+            }
+            else
+            {
+                std::cout << "[GS] OpenGL 4.2 GPU backend unavailable; falling back to FastAsyncGSBackend (CPU)" << std::endl;
+            }
+        }
+#endif
+        if (!chosenBackend)
+        {
+            const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
+            const bool wantAsync = (!asyncSetting || asyncSetting[0] != '0');
+            chosenBackend = createFastAsyncGSBackend(&m_memory.gs(), wantAsync);
+            if (forceCpu)
+            {
+                std::cout << "[GS] Active raster backend: FastAsyncGSBackend (CPU, forced via PS2X_GS_BACKEND=cpu)" << std::endl;
+            }
+        }
+        m_gs.setRasterBackend(std::move(chosenBackend));
     }
 
     std::thread gameThread([&]()
