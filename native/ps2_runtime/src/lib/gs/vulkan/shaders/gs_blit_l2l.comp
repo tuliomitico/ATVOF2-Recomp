@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, set = 0, binding = 1) coherent buffer ScratchBuf { uint scratch[]; };
+
+#include "gs_vram_common.glsl"
+
+layout(push_constant) uniform BlitPC {
+    uint sbp;
+    uint sbw;
+    uint spsm;
+    uint ssax;
+    uint ssay;
+    uint dbp;
+    uint dbw;
+    uint dpsm;
+    uint dsax;
+    uint dsay;
+    uint rrw;
+    uint rrh;
+    uint dir;
+    uint mode; // 0=direct VRAM->VRAM, 1=VRAM->scratch, 2=scratch->VRAM
+} pc;
+
+void main() {
+    uint lx = gl_GlobalInvocationID.x;
+    uint ly = gl_GlobalInvocationID.y;
+    if (lx >= pc.rrw || ly >= pc.rrh) return;
+
+    uint x = ((pc.dir & 2u) != 0u) ? (pc.rrw - lx - 1u) : lx;
+    uint y = ((pc.dir & 1u) != 0u) ? (pc.rrh - ly - 1u) : ly;
+    uint flatIdx = y * pc.rrw + x;
+
+    if (pc.mode == 0u) {
+        uint val = vramReadPsm(pc.spsm, pc.sbp, pc.sbw, x + pc.ssax, y + pc.ssay);
+        vramWritePsm(pc.dpsm, pc.dbp, pc.dbw, x + pc.dsax, y + pc.dsay, val);
+    } else if (pc.mode == 1u) {
+        scratch[flatIdx] = vramReadPsm(pc.spsm, pc.sbp, pc.sbw, x + pc.ssax, y + pc.ssay);
+    } else {
+        vramWritePsm(pc.dpsm, pc.dbp, pc.dbw, x + pc.dsax, y + pc.dsay, scratch[flatIdx]);
+    }
+}
