@@ -240,7 +240,9 @@ class FastVU1Interpreter {
   const PS2Memory* m_scanned_memory = nullptr;
   uint32_t m_scanned_code_size = 0;
   uint64_t m_scanned_generation = UINT64_MAX;
+  bool m_global_code_reads_mac_or_status = true;
   bool m_code_reads_mac_or_status = true;
+  std::array<uint8_t, kMaxDecodedPairs> m_entry_flag_state{};
 
   std::array<FlagPipelineEntry, kMaxFlagEntries> m_flag_pipeline{};
   ScalarPipelineEntry m_fdiv{};

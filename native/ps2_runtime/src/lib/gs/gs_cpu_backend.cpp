@@ -14,6 +14,8 @@
 #include <string>
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__SSE4_1__)
+#include <smmintrin.h>
 #endif
 #include <condition_variable>
 #include <functional>
@@ -544,6 +546,27 @@ namespace
         const uint32x4_t rounded = vreinterpretq_u32_s32(vcvtaq_s32_f32(vfmaq_n_f32(top, vsubq_f32(bottom, top), fy)));
         const uint8x8_t packed = vmovn_u16(vcombine_u16(vmovn_u32(rounded), vdup_n_u16(0)));
         return vget_lane_u32(vreinterpret_u32_u8(packed), 0);
+#elif defined(__SSE4_1__)
+        auto channels = [](uint32_t texel) -> __m128
+        {
+            return _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128(static_cast<int>(texel))));
+        };
+        const __m128 f00 = channels(c00);
+        const __m128 f10 = channels(c10);
+        const __m128 f01 = channels(c01);
+        const __m128 f11 = channels(c11);
+        const __m128 vfx = _mm_set1_ps(fx);
+        const __m128 vfy = _mm_set1_ps(fy);
+        // Match scalar IEEE 754 order (no FMA) and exact lroundf half-away-from-zero for [0, 255].
+        const __m128 top = _mm_add_ps(f00, _mm_mul_ps(_mm_sub_ps(f10, f00), vfx));
+        const __m128 bottom = _mm_add_ps(f01, _mm_mul_ps(_mm_sub_ps(f11, f01), vfx));
+        const __m128 val = _mm_add_ps(top, _mm_mul_ps(_mm_sub_ps(bottom, top), vfy));
+        const __m128 base = _mm_floor_ps(val);
+        const __m128 inc = _mm_and_ps(_mm_cmpge_ps(_mm_sub_ps(val, base), _mm_set1_ps(0.5f)), _mm_set1_ps(1.0f));
+        const __m128i rounded = _mm_cvttps_epi32(_mm_add_ps(base, inc));
+        const __m128i packed16 = _mm_packus_epi32(rounded, rounded);
+        const __m128i packed8 = _mm_packus_epi16(packed16, packed16);
+        return static_cast<uint32_t>(_mm_cvtsi128_si32(packed8));
 #else
         uint32_t out = 0u;
         for (uint32_t shift = 0; shift < 32u; shift += 8u)
@@ -1375,11 +1398,16 @@ void GSCpuBackend::FlushPendingAsyncUnlocked(FlushReason reason)
     }
     else if (parallel && !m_texturePageCache.LivePage(livePage) && m_texturePageCache.CachedPage(livePage))
     {
-        // Workers read pages in place, which matches a copied page only if VRAM still holds the same bytes.
-        if (!m_texturePageCache.MatchesVram(m_vram))
-            parallel = false;
-        else
-            m_texturePageCache.MakeLive();
+        // Workers read pages in place, which matches a copied page only if VRAM still holds the same bytes
+        // or if no primitive in this untracked batch reads the cached page.
+        const uint32_t cachedPageIdx = (livePage / GSMem::TexturePageCache::kPageSize) % 512u;
+        if (m_pendingTexturePages.test(cachedPageIdx))
+        {
+            if (!m_texturePageCache.MatchesVram(m_vram))
+                parallel = false;
+            else
+                m_texturePageCache.MakeLive();
+        }
     }
 
     const int kind = parallel ? (m_pendingTracked ? 0 : 1) : 2;
@@ -2005,20 +2033,6 @@ void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
 void GSCpuBackend::LoadClutNow(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    // The load reads VRAM through the texture cache, which a batch in flight still draws and settles.
-    WaitInFlightUnlocked();
-    if (!m_pending.empty())
-    {
-        // Queued primitives captured their palettes, so the load can run now unless it reads memory they
-        // will draw, or a stale cached page would make it read differently than after drawing them.
-        const uint32_t sourceWidth = tex0.csm == 0u ? 1u : std::max<uint32_t>(texclut.cbw, 1u);
-        const uint32_t maxX = tex0.csm == 0u ? 15u : (static_cast<uint32_t>(texclut.cou) << 4u) + 255u;
-        const uint32_t maxY = tex0.csm == 0u ? 15u : texclut.cov;
-        const PageSpan clutSpan = pageSpan(tex0.cbp, sourceWidth, tex0.cpsm, 0u, 0u, maxX, maxY);
-        if (m_pendingWritePages.anySpan(clutSpan.first, clutSpan.count) ||
-            !m_texturePageCache.MatchesVram(m_vram))
-            FlushPendingUnlocked(FlushReason::Clut);
-    }
     if (!m_vram || (!isFourBitIndexedPsm(tex0.psm) && !isEightBitIndexedPsm(tex0.psm)))
         return;
 
@@ -2048,6 +2062,24 @@ void GSCpuBackend::LoadClutNow(const GSTex0Reg &tex0, const GSTexClutReg &texclu
         break;
     default:
         return;
+    }
+
+    // The load reads VRAM through the texture cache, which a batch in flight still draws and settles.
+    WaitInFlightUnlocked();
+    if (!m_pending.empty())
+    {
+        // Queued primitives captured their palettes, so the load can run now unless it reads memory they
+        // will draw, or a stale cached page that overlaps the CLUT span would make it read differently.
+        const uint32_t sourceWidth = tex0.csm == 0u ? 1u : std::max<uint32_t>(texclut.cbw, 1u);
+        const uint32_t maxX = tex0.csm == 0u ? 15u : (static_cast<uint32_t>(texclut.cou) << 4u) + 255u;
+        const uint32_t maxY = tex0.csm == 0u ? 15u : texclut.cov;
+        const PageSpan clutSpan = pageSpan(tex0.cbp, sourceWidth, tex0.cpsm, 0u, 0u, maxX, maxY);
+        uint32_t cachedPage = 0u;
+        const bool staleOverlap = m_texturePageCache.CachedPage(cachedPage) &&
+                                  spanHasPage(clutSpan, (cachedPage / GSMem::TexturePageCache::kPageSize) % 512u) &&
+                                  !m_texturePageCache.MatchesVram(m_vram);
+        if (m_pendingWritePages.anySpan(clutSpan.first, clutSpan.count) || staleOverlap)
+            FlushPendingUnlocked(FlushReason::Clut);
     }
 
     // LoadClutUnlocked reads VRAM (moving the texture page cache) only for 16- and 32-bit palettes. A tracked
@@ -2829,10 +2861,18 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
         frameOff[i] = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(FramePsm)>(fbp, fbw, static_cast<u32>(x), static_cast<u32>(y));
         depthOff[i] = GSMem::TargetOffset<static_cast<GSMem::PixelStorageMode>(DepthPsm)>(zbp, fbw, static_cast<u32>(x), static_cast<u32>(y));
     }
+    const bool needsFrameRead = pipe.destinationAlphaTestNeedsRead ||
+                                (ctx.frame.fbmsk != 0) || state.prim.abe ||
+                                (fpsm == GS_PSM_CT32);
+    const bool needsDepthRead = pipe.ztestMethod >= 2u;
     for (int i = 0; i < n; ++i)
     {
-        frameRaw[i] = readTarget(fpsm, m_vram + frameOff[i]);
-        depthRaw[i] = readTarget(zpsm, m_vram + depthOff[i]);
+        if (mask[i] == 0u)
+            continue;
+        if (needsFrameRead)
+            frameRaw[i] = readTarget(fpsm, m_vram + frameOff[i]);
+        if (needsDepthRead)
+            depthRaw[i] = readTarget(zpsm, m_vram + depthOff[i]);
     }
 
     // Blended colour for every pixel, as if it passes and blends; the ordered loop below decides which
@@ -2903,6 +2943,62 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
                 blendG[i + k] = static_cast<uint8_t>(gg[k]);
                 blendB[i + k] = static_cast<uint8_t>(bbv[k]);
             }
+        }
+#elif defined(__SSE4_1__)
+        auto selectMasks = [](uint8_t sel, __m128i &source, __m128i &dest)
+        {
+            source = _mm_set1_epi32(sel == 0 ? -1 : 0);
+            dest = _mm_set1_epi32(sel == 1 ? -1 : 0);
+        };
+        __m128i aS, aD, bS, bD, dS, dD;
+        selectMasks(pipe.asel, aS, aD);
+        selectMasks(pipe.bsel, bS, bD);
+        selectMasks(pipe.dsel, dS, dD);
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i maxv = _mm_set1_epi32(255);
+        const __m128i maskFF = _mm_set1_epi32(0xFF);
+        auto pick = [](__m128i s, __m128i d, __m128i cs, __m128i cd)
+        {
+            return _mm_or_si128(_mm_and_si128(s, cs), _mm_and_si128(d, cd));
+        };
+        auto widen = [](const uint8_t *p)
+        {
+            uint32_t word = 0u;
+            std::memcpy(&word, p, sizeof(word));
+            return _mm_cvtepu8_epi32(_mm_cvtsi32_si128(static_cast<int>(word)));
+        };
+        for (; i + 4 <= n; i += 4)
+        {
+            const __m128i fb = _mm_loadu_si128(reinterpret_cast<const __m128i *>(frameRaw + i));
+            const __m128i dr = _mm_and_si128(fb, maskFF);
+            const __m128i dg = _mm_and_si128(_mm_srli_epi32(fb, 8), maskFF);
+            const __m128i db = _mm_and_si128(_mm_srli_epi32(fb, 16), maskFF);
+            const __m128i da = fpsm == GS_PSM_CT24 ? _mm_set1_epi32(0x80) : _mm_srli_epi32(fb, 24);
+            const __m128i sr = widen(span.r + i);
+            const __m128i sg = widen(span.g + i);
+            const __m128i sb = widen(span.b + i);
+            const __m128i sa = widen(span.a + i);
+            const __m128i cAlpha = pipe.csel == 0 ? sa : pipe.csel == 1 ? da : _mm_set1_epi32(pipe.fix);
+            auto channel = [&](__m128i cs, __m128i cd)
+            {
+                const __m128i a = pick(aS, aD, cs, cd);
+                const __m128i b = pick(bS, bD, cs, cd);
+                const __m128i d = pick(dS, dD, cs, cd);
+                const __m128i v = _mm_add_epi32(_mm_srai_epi32(_mm_mullo_epi32(_mm_sub_epi32(a, b), cAlpha), 7), d);
+                return _mm_min_epi32(_mm_max_epi32(v, zero), maxv);
+            };
+            const __m128i br = channel(sr, dr);
+            const __m128i bg = channel(sg, dg);
+            const __m128i bb = channel(sb, db);
+            const __m128i r8 = _mm_packus_epi16(_mm_packus_epi32(br, br), zero);
+            const __m128i g8 = _mm_packus_epi16(_mm_packus_epi32(bg, bg), zero);
+            const __m128i b8 = _mm_packus_epi16(_mm_packus_epi32(bb, bb), zero);
+            const uint32_t rw = static_cast<uint32_t>(_mm_cvtsi128_si32(r8));
+            const uint32_t gw = static_cast<uint32_t>(_mm_cvtsi128_si32(g8));
+            const uint32_t bw = static_cast<uint32_t>(_mm_cvtsi128_si32(b8));
+            std::memcpy(blendR + i, &rw, 4u);
+            std::memcpy(blendG + i, &gw, 4u);
+            std::memcpy(blendB + i, &bw, 4u);
         }
 #endif
         for (; i < n; ++i)
@@ -3458,10 +3554,50 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
     else
     {
         const PixelPipeline pipe = MakePixelPipeline(state, raster);
-        for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+        if (raster.batched)
         {
-            for (int x = drawX0; x <= drawX1; ++x)
-                writtenPixels += WritePixel(pipe, x, y, z1, r, g, b, a, v1.fog) ? 1u : 0u;
+            auto writeSolid = [&](auto frameFormat, auto depthFormat)
+            {
+                constexpr uint32_t kFrame = decltype(frameFormat)::value;
+                constexpr uint32_t kDepth = decltype(depthFormat)::value;
+                SpanPixels span;
+                for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+                {
+                    for (int chunkX = drawX0; chunkX <= drawX1; chunkX += SpanPixels::kMax)
+                    {
+                        const int count = std::min(SpanPixels::kMax, drawX1 - chunkX + 1);
+                        if constexpr (kFrame != kAnyTarget && kDepth != kAnyTarget)
+                        {
+                            span.count = count;
+                            for (int i = 0; i < count; ++i)
+                            {
+                                span.x[i] = chunkX + i;
+                                span.z[i] = static_cast<int>(z1);
+                                span.r[i] = r;
+                                span.g[i] = g;
+                                span.b[i] = b;
+                                span.a[i] = a;
+                                span.fog[i] = v1.fog;
+                            }
+                            writtenPixels += WriteSpanFor<kFrame, kDepth>(pipe, y, span);
+                        }
+                        else
+                        {
+                            for (int i = 0; i < count; ++i)
+                                writtenPixels += WritePixelFor<kFrame, kDepth>(pipe, chunkX + i, y, z1, r, g, b, a, v1.fog) ? 1u : 0u;
+                        }
+                    }
+                }
+            };
+            dispatchTargetFormats(pipe.fpsm, pipe.zpsm, writeSolid);
+        }
+        else
+        {
+            for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
+            {
+                for (int x = drawX0; x <= drawX1; ++x)
+                    writtenPixels += WritePixel(pipe, x, y, z1, r, g, b, a, v1.fog) ? 1u : 0u;
+            }
         }
     }
     if (raster.stats)
@@ -3561,6 +3697,11 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
             hi = std::min(hi, static_cast<int>(std::ceil(boundary + margin)));
     };
 
+    const bool ate = (ctx.test & 1ull) != 0ull;
+    const uint32_t atst = static_cast<uint32_t>((ctx.test >> 1) & 7ull);
+    const bool earlyZEligible = !raster.trackReads && (!ate || atst == 1u) &&
+                                !pipe.destinationAlphaTestNeedsRead &&
+                                pipe.ztestMethod != 1u && pipe.depthOffset != nullptr;
     uint64_t insidePixels = 0u;
     uint64_t writtenPixels = 0u;
     uint64_t testedPixels = 0u;
@@ -3615,6 +3756,33 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                     count += (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon) ? 0 : 1;
                 }
                 insidePixels += static_cast<uint64_t>(count);
+                if (earlyZEligible && count > 0)
+                {
+                    int alive = 0;
+                    const uint32_t zmethod = pipe.ztestMethod;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        bool zpass = false;
+                        if (zmethod != 0u)
+                        {
+                            const double z = v0.z + (v1.z - v0.z) * static_cast<double>(w1s[i]) + (v2.z - v0.z) * static_cast<double>(w2s[i]);
+                            const uint32_t zi = static_cast<u32>(z + 0.5);
+                            const uint32_t depthVal = readTarget(pipe.zpsm, m_vram + pipe.depthOffset(pipe.zbp, pipe.fbw, static_cast<u32>(xs[i]), static_cast<u32>(y)));
+                            zpass = (zmethod == 2u) ? (zi >= depthVal) : (zi > depthVal);
+                        }
+                        if (zpass)
+                        {
+                            xs[alive] = xs[i];
+                            w0s[alive] = w0s[i];
+                            w1s[alive] = w1s[i];
+                            w2s[alive] = w2s[i];
+                            ++alive;
+                        }
+                    }
+                    count = alive;
+                    if (count == 0)
+                        continue;
+                }
                 // Texel coordinates exactly as SampleTexture derives them.
                 const float texWf = static_cast<float>(sampler.texW);
                 const float texHf = static_cast<float>(sampler.texH);

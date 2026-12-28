@@ -19,6 +19,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_types.h"
+#include "runtime/gs/ps2_gs_psmct16.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
 #include "runtime/gs/ps2_gs_psmt4.h"
 #include "runtime/gs/ps2_gs_psmt8.h"
@@ -280,7 +281,8 @@ void optimize_depth_free_zbuf_alias(GSPrimitiveBatch& batch) {
 }
 
 bool is_fast_upload_psm(uint8_t psm) {
-  return psm == GS_PSM_T8 || psm == GS_PSM_T4 || psm == GS_PSM_CT32;
+  return psm == GS_PSM_T8 || psm == GS_PSM_T4 || psm == GS_PSM_CT32 ||
+         psm == GS_PSM_CT16 || psm == GS_PSM_CT16S;
 }
 
 // Asynchronous GSRasterBackend wrapper around a synchronous GSCpuBackend:
@@ -951,6 +953,79 @@ class FastAsyncGSBackend final : public GSRasterBackend {
       } else if (offset < sizeBytes) {
         m_fastCarryBytes = sizeBytes - offset;
         std::memcpy(m_fastCarry, data + offset, m_fastCarryBytes);
+      }
+      return;
+    }
+
+    if (dpsm == GS_PSM_CT16 || dpsm == GS_PSM_CT16S) {
+      constexpr uint32_t kMask16 = (4u * 1024u * 1024u) - 2u;
+      const auto& blockTable = (dpsm == GS_PSM_CT16)
+                                   ? GSPSMCT16::blockTable16
+                                   : GSPSMCT16::blockTable16S;
+      uint32_t offset = 0u;
+      auto write_px16 = [&](uint32_t x, uint32_t y, uint16_t val) {
+        const uint32_t page = base_page + (y >> 6u) * dbw + (x >> 6u);
+        const uint32_t blk =
+            base_blk + blockTable[(y >> 3u) & 7u][(x >> 4u) & 3u];
+        const uint32_t col_off = ((y >> 1u) & 3u) * 64u;
+        const uint32_t addr =
+            ((page << 13u) + (blk << 8u) + col_off +
+             (static_cast<uint32_t>(GSPSMCT16::columnTable16[y & 1u][x & 0xFu])
+              << 1u)) &
+            kMask16;
+        std::memcpy(vram + addr, &val, 2u);
+      };
+
+      if (m_fastCarryBytes > 0u) {
+        m_fastCarry[1] = data[0];
+        offset = 1u;
+        m_fastCarryBytes = 0u;
+        uint16_t val = 0u;
+        std::memcpy(&val, m_fastCarry, 2u);
+        write_px16(dsax + m_fastCol, dsay + m_fastRow, val);
+        ++m_fastCopied;
+        if (++m_fastCol >= rrw) {
+          m_fastCol = 0u;
+          ++m_fastRow;
+        }
+      }
+
+      while (sizeBytes - offset >= 2u && m_fastCopied < m_fastTotal) {
+        const uint32_t y = dsay + m_fastRow;
+        const uint32_t page_row = base_page + (y >> 6u) * dbw;
+        const uint8_t* const blk_row = blockTable[(y >> 3u) & 7u];
+        const uint32_t col_off = ((y >> 1u) & 3u) * 64u;
+        const uint8_t* const col_row = GSPSMCT16::columnTable16[y & 1u];
+        const uint32_t rem_row = rrw - m_fastCol;
+        const uint32_t rem_total = m_fastTotal - m_fastCopied;
+        const uint32_t avail_px = (sizeBytes - offset) >> 1u;
+        const uint32_t count = std::min(rem_row, std::min(rem_total, avail_px));
+        uint32_t x = dsax + m_fastCol;
+        const uint8_t* src = data + offset;
+        for (uint32_t i = 0u; i < count; ++i, ++x, src += 2u) {
+          const uint32_t page = page_row + (x >> 6u);
+          const uint32_t blk = base_blk + blk_row[(x >> 4u) & 3u];
+          const uint32_t addr =
+              ((page << 13u) + (blk << 8u) + col_off +
+               (static_cast<uint32_t>(col_row[x & 0xFu]) << 1u)) &
+              kMask16;
+          std::memcpy(vram + addr, src, 2u);
+        }
+        offset += count * 2u;
+        m_fastCopied += count;
+        m_fastCol += count;
+        if (m_fastCol >= rrw) {
+          m_fastCol = 0u;
+          ++m_fastRow;
+        }
+      }
+
+      if (m_fastCopied >= m_fastTotal) {
+        m_fastUploadActive = false;
+        m_fastCarryBytes = 0u;
+      } else if (offset < sizeBytes) {
+        m_fastCarryBytes = 1u;
+        m_fastCarry[0] = data[offset];
       }
     }
   }

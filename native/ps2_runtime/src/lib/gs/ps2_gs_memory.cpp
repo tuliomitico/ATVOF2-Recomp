@@ -283,13 +283,18 @@ namespace GSMem
         {
             using Traits = PixelStorageTraits<psm>;
             constexpr Extent2D extent = Traits::PageExtent();
-            const u32 x = u0 % extent.x;
-            const u32 y = v0 % extent.y;
+            constexpr u32 xMask = extent.x - 1u;
+            constexpr u32 yMask = extent.y - 1u;
+            const u32 x = u0 & xMask;
+            const u32 y = v0 & yMask;
             if (u1 == u0 + 1u && v1 == v0 + 1u && x + 1u < extent.x && y + 1u < extent.y)
             {
                 // Neighbours within one page tile share the page lookup; a base pointer that is not page
                 // aligned can still spread them over two 8 KB pages, so check before resolving once.
-                const auto& block = table[bp % Traits::BlocksPerPage()];
+                constexpr u32 kPageMask = TexturePageCache::kPageSize - 1u;
+                constexpr u32 kPageShift = 13u;
+                static_assert(TexturePageCache::kPageSize == (1u << kPageShift), "kPageSize must be 8192");
+                const auto& block = table[bp & (Traits::BlocksPerPage() - 1u)];
                 const u32 page = static_cast<u32>(Traits::PageId(bp, bw, u0, v0)) * static_cast<u32>(Traits::PixelsPerPage());
                 const u32 addresses[4] = {page + block[y][x], page + block[y][x + 1u], page + block[y + 1u][x], page + block[y + 1u][x + 1u]};
                 u32 bits[4];
@@ -297,19 +302,19 @@ namespace GSMem
                 for (int i = 0; i < 4; ++i)
                 {
                     bits[i] = static_cast<u32>(addresses[i] * UnpackedBitWidth(psm) + Traits::BitOffset());
-                    bytes[i] = (bits[i] / 8) & (MEMORY_SIZE - sizeof(typename Traits::PackedT));
+                    bytes[i] = (bits[i] >> 3) & (MEMORY_SIZE - sizeof(typename Traits::PackedT));
                 }
-                const u32 page0 = bytes[0] / TexturePageCache::kPageSize;
-                if (bytes[1] / TexturePageCache::kPageSize == page0 && bytes[2] / TexturePageCache::kPageSize == page0 &&
-                    bytes[3] / TexturePageCache::kPageSize == page0)
+                const u32 page0 = bytes[0] >> kPageShift;
+                if ((bytes[1] >> kPageShift) == page0 && (bytes[2] >> kPageShift) == page0 &&
+                    (bytes[3] >> kPageShift) == page0)
                 {
                     // The other three reads would hit the page without changing anything but the recorded reads.
-                    const u8* pageBytes = cache.Resolve(data, bytes[0]) - (bytes[0] % TexturePageCache::kPageSize);
+                    const u8* pageBytes = cache.Resolve(data, bytes[0]) - (bytes[0] & kPageMask);
                     cache.ResolveAgain(3u);
                     for (int i = 0; i < 4; ++i)
                     {
                         typename Traits::PackedT v;
-                        std::memcpy(&v, pageBytes + (bytes[i] % TexturePageCache::kPageSize), sizeof(v));
+                        std::memcpy(&v, pageBytes + (bytes[i] & kPageMask), sizeof(v));
                         switch (psm)
                         {
                         case C24:
@@ -319,7 +324,7 @@ namespace GSMem
                         case P4:
                         case P4HL:
                         case P4HH:
-                            out[i] = (v >> (bits[i] % 8)) & 0x0Fu;
+                            out[i] = (v >> (bits[i] & 7u)) & 0x0Fu;
                             break;
                         default:
                             out[i] = v;

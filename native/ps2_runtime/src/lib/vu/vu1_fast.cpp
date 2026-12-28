@@ -939,30 +939,126 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
   const bool tracked = (memory != nullptr && vu_code == memory->getVU1Code());
   const uint64_t generation =
       tracked ? memory->getVU1CodeGeneration() : UINT64_MAX;
-  if (tracked && m_scanned_vu_code == vu_code && m_scanned_memory == memory &&
-      m_scanned_code_size == code_size && m_scanned_generation == generation) {
+  const bool cache_valid =
+      tracked && m_scanned_vu_code == vu_code && m_scanned_memory == memory &&
+      m_scanned_code_size == code_size && m_scanned_generation == generation;
+  const uint32_t pair_count = code_size / 8u;
+
+  if (!cache_valid) {
+    bool any_reads_flags = false;
+    for (uint32_t i = 0u; i < pair_count; ++i) {
+      uint64_t raw = 0u;
+      std::memcpy(&raw, vu_code + i * 8u, 8u);
+      if ((raw >> 63) != 0u) continue;  // I-bit: lower word is float immediate
+      const uint32_t lo = static_cast<uint32_t>(raw);
+      const uint32_t op_hi = (lo >> 25) & 0x7Fu;
+      if (op_hi >= 0x14u && op_hi <= 0x1Bu) {
+        any_reads_flags = true;
+        break;
+      }
+    }
+    m_global_code_reads_mac_or_status = any_reads_flags;
+    m_scanned_vu_code = vu_code;
+    m_scanned_memory = memory;
+    m_scanned_code_size = code_size;
+    m_scanned_generation = tracked ? generation : UINT64_MAX;
+    m_entry_flag_state.fill(0u);
+  }
+
+  if (!m_global_code_reads_mac_or_status) {
+    m_code_reads_mac_or_status = false;
     return;
   }
 
-  bool reads_flags = false;
-  const uint32_t pair_count = code_size / 8u;
-  for (uint32_t i = 0u; i < pair_count; ++i) {
-    uint64_t raw = 0u;
-    std::memcpy(&raw, vu_code + i * 8u, 8u);
-    if ((raw >> 63) != 0u) continue;  // I-bit: lower word is float immediate
-    const uint32_t lo = static_cast<uint32_t>(raw);
-    const uint32_t op_hi = (lo >> 25) & 0x7Fu;
-    if (op_hi >= 0x14u && op_hi <= 0x1Bu) {
-      reads_flags = true;
-      break;
-    }
+  const uint32_t entry_slot = m_state.pc >> 3;
+  if (entry_slot >= pair_count || pair_count > kMaxDecodedPairs) {
+    m_code_reads_mac_or_status = true;
+    return;
+  }
+  const uint8_t cached = m_entry_flag_state[entry_slot];
+  if (cached != 0u) {
+    m_code_reads_mac_or_status = (cached == 2u);
+    return;
   }
 
+  // Reachability scan from m_state.pc: one microprogram reading MAC/Status
+  // flags elsewhere in the 16 KiB buffer must not disable VU1BlockJit for
+  // independent microprograms that never touch flags.
+  uint64_t visited[kMaxDecodedPairs / 64u]{};
+  uint16_t queue[kMaxDecodedPairs];
+  uint32_t q_head = 0u;
+  uint32_t q_tail = 0u;
+  auto push_slot = [&](uint32_t s) {
+    if (s >= pair_count) return;
+    const uint64_t bit = 1ull << (s & 63u);
+    if (visited[s >> 6] & bit) return;
+    visited[s >> 6] |= bit;
+    queue[q_tail++] = static_cast<uint16_t>(s);
+  };
+
+  bool reads_flags = false;
+  push_slot(entry_slot);
+  while (q_head < q_tail) {
+    const uint32_t s = queue[q_head++];
+    uint64_t raw = 0u;
+    std::memcpy(&raw, vu_code + s * 8u, 8u);
+    const uint32_t upper = static_cast<uint32_t>(raw >> 32);
+    const bool i_bit = (upper & 0x80000000u) != 0u;
+    const bool e_bit = (upper & 0x40000000u) != 0u;
+    const uint32_t next_s = (s + 1u < pair_count) ? (s + 1u) : 0u;
+    const uint32_t after_delay_s =
+        (next_s + 1u < pair_count) ? (next_s + 1u) : 0u;
+
+    if (!i_bit) {
+      const uint32_t lo = static_cast<uint32_t>(raw);
+      const uint32_t op_hi = (lo >> 25) & 0x7Fu;
+      if (op_hi >= 0x14u && op_hi <= 0x1Bu) {
+        reads_flags = true;
+        break;
+      }
+      if (op_hi == 0x24u || op_hi == 0x25u) {  // JR / JALR: unknown target
+        reads_flags = true;
+        break;
+      }
+      const bool is_branch =
+          op_hi == 0x20u || op_hi == 0x21u || op_hi == 0x28u ||
+          op_hi == 0x29u || (op_hi >= 0x2Cu && op_hi <= 0x2Fu);
+      if (is_branch) {
+        const int32_t imm = vu_imm11(lo);
+        const uint32_t target_pc =
+            ((s * 8u) + 8u + static_cast<uint32_t>(imm * 8)) & 0x3FFFu;
+        if (target_pc + 8u <= code_size) {
+          push_slot(target_pc >> 3);
+        }
+        // Delay slot executes on both taken and not-taken paths.
+        push_slot(next_s);
+        if (!e_bit && op_hi != 0x20u) {  // Not unconditional B
+          push_slot(after_delay_s);
+        }
+        continue;
+      }
+    }
+
+    if (e_bit) {
+      // Check the E-bit delay slot for flag reads/jumps, then stop this path.
+      uint64_t delay_raw = 0u;
+      std::memcpy(&delay_raw, vu_code + next_s * 8u, 8u);
+      if ((delay_raw >> 63) == 0u) {
+        const uint32_t dlo = static_cast<uint32_t>(delay_raw);
+        const uint32_t dop_hi = (dlo >> 25) & 0x7Fu;
+        if (dop_hi >= 0x14u && dop_hi <= 0x1Bu) {
+          reads_flags = true;
+          break;
+        }
+      }
+      continue;
+    }
+
+    push_slot(next_s);
+  }
+
+  m_entry_flag_state[entry_slot] = reads_flags ? 2u : 1u;
   m_code_reads_mac_or_status = reads_flags;
-  m_scanned_vu_code = vu_code;
-  m_scanned_memory = memory;
-  m_scanned_code_size = code_size;
-  m_scanned_generation = tracked ? generation : UINT64_MAX;
 }
 
 template <bool TrackFlags>
