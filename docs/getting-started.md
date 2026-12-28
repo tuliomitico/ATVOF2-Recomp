@@ -90,10 +90,19 @@ Run the game with the following command:
 ./build/atv2_recomp --play --iso "/path/to/ATV Offroad Fury 2 (USA) (v2.00).iso"
 ```
 
-Play mode enables the asynchronous `FastAsyncGSBackend` rasterizer and
-`FastVU1Interpreter` / `VU1BlockJit` backend by default. Set `PS2X_GS_ASYNC=0`
-to run GS rasterization synchronously, or set `PS2X_VU1_FAST=0` to fall back to
-the reference `VU1Interpreter`.
+Play mode selects the GS rasterizer backend in the order **Vulkan 1.3 ->
+OpenGL 4.2 Core -> CPU (`FastAsyncGSBackend`)** and enables
+`FastVU1Interpreter` / `VU1BlockJit` by default. You can override runtime
+behavior with environment variables:
+
+- `PS2X_GS_BACKEND=vulkan|opengl|cpu`: Selects the preferred GS backend
+  (`vulkan` by default; `gl` is accepted as an alias for `opengl`; OpenGL
+  support requires CMake option `PS2X_ENABLE_OPENGL_GS=ON`).
+- `PS2X_GS_ASYNC=0`: Runs the CPU GS backend synchronously.
+- `PS2X_VU1_FAST=0`: Falls back from `FastVU1Interpreter`/`VU1BlockJit` to the
+  reference `VU1Interpreter`.
+- `PS2X_PERF_LOG=1`: Prints periodic 5-second `[vkgs]` / `[glgs]` and frame
+  performance stats.
 
 ### Play mode flags
 

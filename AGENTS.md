@@ -13,11 +13,13 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   ```bash
   poetry install --no-root
   ```
-- **Configure & build native targets and AOT tools** (requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU; network access is needed on first configure for CMake `FetchContent` dependencies `raylib`, `ELFIO`, `toml11`, `fmt`, `libdwarf`, and `rabbitizer`):
+- **Configure & build native targets and AOT tools** (defaults `CMAKE_BUILD_TYPE=Release`; requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU, plus `EGL`/`X11` for the optional OpenGL 4.2 GS fallback; network access is needed on first configure for CMake `FetchContent` deps `raylib`, `ELFIO`, `toml11`, `fmt`, `libdwarf`, `rabbitizer`):
   ```bash
   cmake -B build -G Ninja
   cmake --build build
   ```
+  - On a clean checkout without `generated/ps2recomp/*.cpp`, CMake skips `atv2_generated` and `atv2_recomp` while still building `ps2_recomp` and all three native test fixtures (`atv2_subsystem_tests`, `atv2_vu1_tests`, `atv2_runtime_tests`); lift first and reconfigure.
+  - Useful CMake toggles: `-DATV2_BUILD_TOOLS=OFF`, `-DPS2X_ENABLE_VULKAN_GS=OFF`, `-DPS2X_ENABLE_OPENGL_GS=OFF`, `-DPS2X_ENABLE_FFMPEG=OFF`, `-DPS2X_ENABLE_AGRESSIVE_LOGS=ON`.
 - **Focused target rebuilds**:
   ```bash
   cmake --build build --target ps2_recomp
@@ -26,6 +28,7 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   cmake --build build --target atv2_vu1_tests
   cmake --build build --target atv2_runtime_tests
   cmake --build build --target atv2_shaders
+  cmake --build build --target ps2_gs_vk_shaders
   ```
 - **Play mode**: pass `--iso` (or place image at `extracted/ATV2.iso`) because ATV2 issues raw LBN `sceCdRead` calls; `--cd-root` alone is insufficient for raw sector reads:
   ```bash
@@ -85,22 +88,25 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
-- Keep `rand@0x0036E7A0` and `srand@0x0036E788` lifted (not stubbed) so `_rand_next` (`0x00412270`) updates in guest RDRAM (`test_parity_boot.py` asserts this).
-- Keep `sceCdDiskReady@0x00376408` pinned in `recomp/atv2_scus_972_11.toml` `stubs` (`ps2xIOP` does not serve SIF RPC `0x8000059A`). Note `sub_00376B78` is `sceCdPowerOff(int*)`, not `sceCdTrayReq`.
+- Keep `rand@0x0036E7A0`, `srand@0x0036E788`, and software-`double` libm functions `cos@0x003684D0`, `fabs@0x003685F8`, `floor@0x00368650`, `sin@0x00368D18` lifted (not stubbed) so `_rand_next` (`0x00412270`) updates in guest RDRAM and R5900 GPR `$a0 -> $v0` double ABI is preserved (`test_parity_boot.py` asserts these).
+- Keep `sceCdDiskReady@0x00376408` (`ps2xIOP` does not serve SIF RPC `0x8000059A`) and `sceMpegIsEnd@0x003584B0` pinned in `recomp/atv2_scus_972_11.toml` `stubs`. Note `sub_00376B78` is `sceCdPowerOff(int*)`, not `sceCdTrayReq`.
 
 ## Architecture & Runtime Gotchas
 
 - **Two runtime layers share `atv2_generated`**:
-
-  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with integrated `FastAsyncGSBackend`, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
+  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with GPU GS backend fallback chain **Vulkan 1.3 `GSVulkanBackend` -> OpenGL 4.2 Core `GSOpenGLBackend` -> CPU `FastAsyncGSBackend`**, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, WSOLA SPU2 audio resampling, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.
+  - `atv2_vu1_tests` and `atv2_runtime_tests` link `native/test_function_table.cpp` instead of `atv2_generated`, so they build and test `ps2_runtime` (including Vulkan/OpenGL GPU-vs-CPU GS conformance, VU1 JIT, IOP, ABI, and DMA contracts) without lifted sources.
 
-- **Runtime env toggles**: `PS2X_GS_ASYNC=0` runs `FastAsyncGSBackend` synchronously (default async); `PS2X_VU1_FAST=0` falls back from `FastVU1Interpreter`/`VU1BlockJit` to reference `VU1Interpreter`.
+- **Runtime env toggles**:
+  - `PS2X_GS_BACKEND=vulkan|opengl|gl|cpu`: selects GS rasterizer (default tries Vulkan 1.3 -> OpenGL 4.2 -> CPU; `opengl`/`gl` skips Vulkan; `cpu` forces `FastAsyncGSBackend`).
+  - `PS2X_GS_ASYNC=0`: runs CPU `FastAsyncGSBackend` synchronously (default async); `PS2X_GS_THREADS=<N>` / `PS2X_GS_STATS=1` tune/log CPU GS workers.
+  - `PS2X_VU1_FAST=0`: falls back from `FastVU1Interpreter`/`VU1BlockJit` to reference `VU1Interpreter`.
+  - `PS2X_PERF_LOG=1`: logs periodic `[vkgs]`/`[glgs]`/VU1/runtime perf metrics; `PS2X_AUDIO_CAPTURE=<path>` dumps SPU2 audio; `PS2X_TRACE_CALLS=1` traces calls.
 
-- **Build quirks (`native/CMakeLists.txt`)**:
-
-  - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O1`; `atv2_recomp` links `-flto=auto` and uses `$<LINK_GROUP:RESCAN,atv2_generated,ps2_runtime>` to satisfy static circular symbol resolution.
-  - `ps2_runtime` (including `vu1_fast.cpp`, `vu1_jit.cpp`, and `gs_fast_async_backend.cpp`) and `ps2_iop` are compiled at `-O3` (other `atv2_recomp` sources use `-O2`).
+- **Build quirks (`native/CMakeLists.txt` & `native/ps2_runtime/CMakeLists.txt`)**:
+  - `atv2_generated` uses `UNITY_BUILD ON` (`UNITY_BUILD_BATCH_SIZE 64`), PCH, and `-O2`; `atv2_recomp` links `-flto=auto` and uses `$<LINK_GROUP:RESCAN,atv2_generated,ps2_runtime>` to satisfy static circular symbol resolution.
+  - `ps2_runtime` (including `vu1_fast.cpp`, `vu1_jit.cpp`, `gs_vulkan_backend.cpp`, `gs_opengl_backend.cpp`, `gs_fast_async_backend.cpp`) and `ps2_iop` compile at `-O3`; Vulkan GS GLSL shaders under `native/ps2_runtime/src/lib/gs/vulkan/shaders/` are compiled via `glslc --target-env=vulkan1.3 -O` and embedded as `.spv.h` headers (`ps2_gs_vk_shaders`).
   - Keep `ATV2_STRICT_FLAGS` (`-fno-strict-aliasing -fno-fast-math -ffp-contract=off -frounding-math -fno-associative-math -fno-reciprocal-math -mfpmath=sse -msse4.1`) on all native targets to match R5900 FP semantics.
 
 ## Determinism & Drift Audit (`scripts/check_no_drift.py`)
@@ -135,9 +141,10 @@ cmake --build build
 - Reference issue numbers / commit SHAs when a line exists because
   of a specific bug or upstream constraint.
 
-## Formatting
+## Formatting & Linting
 
-- Use the language default formatter (`black`, `clang-format`). Don't discuss style beyond that.
+- Use the repo configs (`clang-format` with `.clang-format` Google C++20 80-col; `black` via `pyproject.toml` 80-col and `pylint` via `.pylintrc`). Don't discuss style beyond that.
+- Respect `.clang-format-ignore`: do not reformat vendored upstream trees (`native/ps2_runtime/`, `native/ps2_iop/`, `tools/ps2recomp/`) or `generated/`.
 
 ## Logging
 
@@ -151,5 +158,5 @@ cmake --build build
 
 ## Further References
 
-- Guides: `docs/getting-started.md`, `docs/architecture.md`, `docs/recompilation-pipeline.md`, `docs/verification-and-determinism.md`.
-- Local investigation notes (if present): `.notebook/INDEX.md` (boot flow, PS2Recomp gotchas, MPEG/PS2SOUND audio, VU1 JIT, and GS menu performance).
+- Guides: `docs/getting-started.md`, `docs/architecture.md`, `docs/recompilation-pipeline.md`, `docs/verification-and-determinism.md`, `THIRD_PARTY.md`.
+- Local investigation notes (if present): `.notebook/INDEX.md` (boot flow, PS2Recomp gotchas, Vulkan/OpenGL GPU GS backends, MPEG/PS2SOUND audio, VU1 JIT, and GS performance).

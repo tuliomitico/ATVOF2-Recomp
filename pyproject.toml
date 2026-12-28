@@ -1,6 +1,6 @@
 [project]
 name = "ATVOF2-Recomp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tooling Python do ATV Offroad Fury 2 Recomp"
 requires-python = ">=3.11"
 dependencies = []

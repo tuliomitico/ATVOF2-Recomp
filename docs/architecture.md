@@ -6,8 +6,9 @@ runtime layers:
 
 1. **Interactive play runtime (`PS2Runtime`)**: Powers `--play` mode using
    the vendored `native/ps2_runtime/` and `native/ps2_iop/` libraries for
-   windowing, display presentation, CPU GS rasterization (`FastAsyncGSBackend`
-   over `GSCpuBackend`), audio, gamepad input, and ISO/Memory Card I/O.
+   windowing, display presentation, GS rasterization (defaulting to Vulkan 1.3
+   `GSVulkanBackend` -> OpenGL 4.2 Core `GSOpenGLBackend` -> CPU
+   `FastAsyncGSBackend`), audio, gamepad input, and ISO/Memory Card I/O.
 2. **Deterministic native subsystems (`atv2_subsystems`)**: Provides isolated,
    wall-clock-free Emotion Engine HLE, GS/GIF decoding, standalone Vulkan
    shader rendering (`VulkanRenderer`), SPU2 DSP mixing, R5900 ISA operations,
@@ -59,11 +60,28 @@ The former pre-vendoring runtime overrides are now integrated directly into
 - **Fast VU1 interpreter and JIT (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`)**:
   Integrated into `PS2Runtime` as the default VU1 backend (`PS2X_VU1_FAST=0`
   falls back to the reference `VU1Interpreter`).
-- **Fast async GS backend (`native/ps2_runtime/src/lib/gs/gs_fast_async_backend.cpp`)**:
-  Constructed directly in `PS2Runtime::run()` (`PS2X_GS_ASYNC=0` runs it
-  synchronously) with lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias
-  unblocking, degenerate/offscreen primitive culling, and scanline-hoisted
-  `PSMCT32`/`PSMT8`/`PSMT4` uploads.
+- **GS rasterizer backend chain (`native/ps2_runtime/src/lib/gs/`)**:
+  `PS2Runtime::run()` selects **Vulkan 1.3 (`GSVulkanBackend`) -> OpenGL 4.2
+  Core (`GSOpenGLBackend`) -> CPU (`FastAsyncGSBackend`)** (override via
+  `PS2X_GS_BACKEND=vulkan|opengl|cpu`; `PS2X_GS_ASYNC=0` runs the CPU backend
+  synchronously).
+  - `GSVulkanBackend` (`vulkan/gs_vk_context.{h,cpp}`): Uses a unified 4 MiB
+    device-local swizzled VRAM SSBO, `VK_EXT_fragment_shader_interlock`
+    (`pixel_interlock_ordered`) for exact read-modify-write blending/depth,
+    3-phase hoisted segment batching (uploads -> batched `gs_clut_load.comp` ->
+    render pass), async `VkGSThread` command staging, and 7 GLSL shaders under
+    `vulkan/shaders/` compiled via `glslc` and embedded by
+    `native/ps2_runtime/cmake/SpirvToHeader.cmake`.
+  - `GSOpenGLBackend` (`opengl/gs_gl_context.{h,cpp}`,
+    `opengl/gs_gl_programs.cpp`, gated by `PS2X_ENABLE_OPENGL_GS=ON`): Uses a
+    standalone headless OpenGL 4.2 Core context (EGL -> GLX pbuffer, decoupled
+    from raylib's GL 3.3 context), `GL_TEXTURE_BUFFER` `uimageBuffer` VRAM,
+    fullscreen-triangle passes on a dummy 2048x2048 FBO, and automatic
+    interlock probing (`ARB` -> `NV` -> `INTEL` -> disabled).
+  - `FastAsyncGSBackend` (`gs_fast_async_backend.cpp`): CPU fallback with lazy
+    512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking,
+    degenerate/offscreen primitive culling, and scanline-hoisted
+    `PSMCT32`/`CT16`/`CT16S`/`PSMT8`/`PSMT4` uploads.
 
 During boot, the guest program performs the following sequence:
 

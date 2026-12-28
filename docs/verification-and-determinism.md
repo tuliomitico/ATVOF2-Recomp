@@ -108,13 +108,17 @@ You can also run any native test binary directly:
 `GsGifDecoder`, `VulkanRenderer` (loading SPIR-V shaders from `build/shaders`),
 `Spu2Dsp`, and `enhancement_hooks`.
 
-`atv2_vu1_tests` runs eight bit-exact conformance tests comparing
+`atv2_vu1_tests` runs 16 bit-exact conformance tests comparing
 `FastVU1Interpreter` and `VU1BlockJit` against `PS2Recomp`'s reference
 `VU1Interpreter`, covering FMAC overflow and flags, `CLIP`/`FDIV`/`EFU`/waits,
-upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions, and
-`JR`/`JALR` immediate VI writes.
+upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions and
+double-buffered overlaps, `JR`/`JALR` immediate VI writes and flag-scan parity,
+inlined ops and `ACC` caching, MAC-only JIT and `FMAND` parity, inline
+`CLIP`/`EFU` parity, high `VF16..VF31` EFU register decoding, chronological
+`m_flag_pipeline` commit order, and RZ `MADD`/`MSUB`/`OPMSUB` saturation plus
+`MAX`/`MINI`/`ABS` edge cases.
 
-`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs twelve regression
+`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs 15 regression
 tests against `ps2_runtime` and `ps2_iop`: recursive `dispatchGuestBranch()`
 checkpoint yield unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software
 `double` libm stub ABI (`$a0` -> `$v0`), GS Local-to-Host reverse VIF1 DMA
@@ -122,8 +126,10 @@ checkpoint yield unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software
 `fseek` negative-offset sign extension, EE `LQ`/`SQ` 16-byte alignment, FPU
 `FCR` reads and flags, IOP `WaitEventFlag(bits=0)` returning `-423`
 (`KE_EVF_ILPAT`), GS `TEST.ZTE=0` disabling depth testing, shared EE/IOP CD LBN
-resolution against the virtual ISO, and synchronous MPEG audio backpressure with
-`0xB9` Program End EOF.
+resolution against the virtual ISO, synchronous MPEG audio backpressure with
+`0xB9` Program End EOF, SPU2 frame-ring WSOLA pitch handling, and GPU-vs-CPU
+conformance (`run_gs_gpu_conformance()`) for both `GSVulkanBackend` and
+`GSOpenGLBackend` against `GSCpuBackend`.
 
 ## Python unit tests
 

@@ -155,19 +155,32 @@ All former standalone patches under `recomp/patches/` are now maintained
 directly in the version-controlled `tools/ps2recomp/`, `native/ps2_runtime/`,
 and `native/ps2_iop/` trees (see `THIRD_PARTY.md` for the full list):
 
-- **GS menu performance, `FastAsyncGSBackend`, and Z precision
-  (`native/ps2_runtime/src/lib/gs/`)**: Integrates `FastAsyncGSBackend`
-  (`gs_fast_async_backend.cpp`), adds 512-bit `PageMask` bitmask tracking,
-  `TargetSpanCache`/`TexSpanCache` reuse in `GSCpuBackend`, cached `GSDrawState`
-  in `GS`, honors `TEST.ZTE` bit 16 in `MakePixelPipeline()` (`ZTE=0` maps to
-  `ZTST=ALWAYS`), and uses double-precision barycentric `Z` deltas in
-  `GSCpuBackend::DrawTriangle()` to prevent 1-LSB holes on constant-depth
-  mirrored UI quads.
+- **GS GPU backends, menu performance, and Z precision
+  (`native/ps2_runtime/src/lib/gs/`)**: Adds the `GSVulkanBackend` (Vulkan 1.3
+  with embedded SPIR-V shaders and `pixel_interlock_ordered`) and
+  `GSOpenGLBackend` (OpenGL 4.2 Core `uimageBuffer` fallback) hardware
+  rasterizers, integrates `FastAsyncGSBackend` (`gs_fast_async_backend.cpp`),
+  adds 512-bit `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache`
+  reuse, SSE4.1 `lerpTexels()`/`WriteSpanFor()`, Early-Z compaction,
+  `CT16`/`CT16S` scanline-hoisted uploads, cached `GSDrawState` and a `PACKED`
+  `ST+RGBAQ+XYZF2/XYZ2` triangle fast path in `GS`, honors `TEST.ZTE` bit 16
+  in `MakePixelPipeline()` (`ZTE=0` maps to `ZTST=ALWAYS`), and uses
+  double-precision barycentric `Z` deltas in `GSCpuBackend::DrawTriangle()` to
+  prevent 1-LSB holes on constant-depth mirrored UI quads.
 - **Integrated `FastVU1Interpreter` and `VU1BlockJit`
   (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`,
   `native/ps2_runtime/src/lib/vu/vu1_jit.cpp`)**: Built into `ps2_runtime` as
   the default VU1 backend (`PS2X_VU1_FAST=0` falls back to the reference
-  `VU1Interpreter`).
+  `VU1Interpreter`). Includes active-XGKICK circular-range store guards and
+  `cycle_credit = 1u`, sound `JR`/`JALR` flag-reachability dataflow, `ACC`
+  register caching in `xmm9`, inline `DIV`/`WAITQ`/`CLIP`/`EFU` fast paths,
+  5-bit `vu_fs` decoding for EFU opcodes `0x70..0x7E`, chronological
+  `m_flag_pipeline` commit sorting, and RZ product-saturation checks in
+  `MADD`/`MSUB`/`OPMSUB`.
+- **Aggressive logging disabled by default
+  (`native/ps2_runtime/CMakeLists.txt`)**: Turns off
+  `PS2X_ENABLE_AGRESSIVE_LOGS` by default to eliminate `PS_LOG_ENTRY` RAII
+  guards from lifted EE functions and per-vertex atomics in `gs_frontend.cpp`.
 - **MPEG synchronous PCM backpressure and `0xB9` EOF
   (`native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`)**: Fixes
   `kMpegStrPCM = 2u` / `kMpegStrADPCM = 3u`, runs leaf audio callbacks
