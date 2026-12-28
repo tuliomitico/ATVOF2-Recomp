@@ -426,9 +426,19 @@ class GSVulkanBackend final : public GSRasterBackend {
     }
     if (command.direction == 1u) {
       // Local->Host requires draining prior commands and reading back pixels.
+      const auto t0 = m_perfLog ? std::chrono::steady_clock::now()
+                                : std::chrono::steady_clock::time_point{};
       waitForWorker();
       std::lock_guard<std::mutex> lock(m_recordMutex);
       beginTransferLocked(command);
+      if (m_perfLog) {
+        const auto t1 = std::chrono::steady_clock::now();
+        m_statL2HWaitNs.fetch_add(
+            static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
+                    .count()),
+            std::memory_order_relaxed);
+      }
       return;
     }
     const bool flushNow = checkVsyncProducer();
@@ -1716,17 +1726,26 @@ class GSVulkanBackend final : public GSRasterBackend {
         std::chrono::duration<double>(now - m_statLastReport).count();
     if (secs < 5.0) return;
     const double inv = 1.0 / secs;
+    const uint64_t l2hWaitNs =
+        m_statL2HWaitNs.exchange(0u, std::memory_order_relaxed);
+    const double l2hMsPerSec = (static_cast<double>(l2hWaitNs) * 1e-6) * inv;
+    const double l2hAvgPx =
+        m_statL2H > 0u ? (static_cast<double>(m_statL2HPixels) / m_statL2H)
+                       : 0.0;
     std::fprintf(stderr,
                  "[vkgs] prims/s=%.0f cluts/s=%.0f uploads/s=%.0f "
-                 "segments/s=%.1f submits/s=%.1f l2h/s=%.1f cap_ovf/s=%.1f "
-                 "present_fb/s=%.1f fence_waits/s=%.1f\n",
+                 "segments/s=%.1f submits/s=%.1f l2h/s=%.1f "
+                 "l2h_ms/s=%.1f l2h_avg_px=%.0f l2h_max=%ux%u "
+                 "cap_ovf/s=%.1f present_fb/s=%.1f fence_waits/s=%.1f\n",
                  m_statPrims * inv, m_statCluts * inv, m_statUploads * inv,
                  m_statSegments * inv, m_statSubmits * inv, m_statL2H * inv,
+                 l2hMsPerSec, l2hAvgPx, m_statL2HMaxW, m_statL2HMaxH,
                  m_statCapOverflows * inv, m_statPresentFallback * inv,
                  m_statFenceWaits * inv);
     m_statPrims = m_statCluts = m_statUploads = m_statSegments =
         m_statSubmits = m_statL2H = m_statCapOverflows =
-            m_statPresentFallback = m_statFenceWaits = 0u;
+            m_statPresentFallback = m_statFenceWaits = m_statL2HPixels = 0u;
+    m_statL2HMaxW = m_statL2HMaxH = 0u;
     m_statLastReport = now;
   }
 
@@ -1921,6 +1940,9 @@ class GSVulkanBackend final : public GSRasterBackend {
     const uint32_t bpp = static_cast<uint32_t>(
         GSMem::BitsPerPixel(static_cast<GSMem::PixelStorageMode>(spsm)));
     const uint32_t total = rrw * rrh;
+    m_statL2HPixels += total;
+    if (rrw > m_statL2HMaxW) m_statL2HMaxW = rrw;
+    if (rrh > m_statL2HMaxH) m_statL2HMaxH = rrh;
     if (total == 0u) return;
 
     m_localToHostBuffer.reserve((static_cast<size_t>(total) * bpp + 7u) / 8u);
@@ -2231,6 +2253,10 @@ class GSVulkanBackend final : public GSRasterBackend {
   uint64_t m_statSegments = 0u;
   uint64_t m_statSubmits = 0u;
   uint64_t m_statL2H = 0u;
+  uint64_t m_statL2HPixels = 0u;
+  uint32_t m_statL2HMaxW = 0u;
+  uint32_t m_statL2HMaxH = 0u;
+  std::atomic<uint64_t> m_statL2HWaitNs{0u};
   uint64_t m_statCapOverflows = 0u;
   uint64_t m_statPresentFallback = 0u;
   uint64_t m_statFenceWaits = 0u;
