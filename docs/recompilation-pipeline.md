@@ -125,6 +125,9 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml`,
   `sceCdDiskReady@0x00376408` pinned in `stubs` so calls delegate to the HLE
   stub. Note that `sub_00376B78` is SCmd `0x21` (`sceCdPowerOff(int*)`), not
   `sceCdTrayReq`.
+- **Pinned `sceMpegIsEnd` stub**: Keep `sceMpegIsEnd@0x003584B0` pinned in
+  `recomp/atv2_scus_972_11.toml` `stubs` so `MPEG.cpp` reports stream EOF cleanly
+  when ATV2 opens `.PSS` streams with `endLbn=0xFFFFFFFF`.
 - **Guest PRNG state**: `rand@0x0036E7A0` and `srand@0x0036E788` remain lifted
   MIPS functions (not host stubs) so `_rand_next` at `0x00412270` in guest
   RDRAM updates identically to hardware.
@@ -152,11 +155,33 @@ All former standalone patches under `recomp/patches/` are now maintained
 directly in the version-controlled `tools/ps2recomp/`, `native/ps2_runtime/`,
 and `native/ps2_iop/` trees (see `THIRD_PARTY.md` for the full list):
 
-- **GS menu performance and Z precision (`native/ps2_runtime/src/lib/gs/`)**:
-  Adds 512-bit `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache`
-  reuse in `GSCpuBackend`, cached `GSDrawState` in `GS`, and double-precision
-  barycentric `Z` deltas in `GSCpuBackend::DrawTriangle()` to prevent 1-LSB
-  holes on constant-depth mirrored UI quads.
+- **GS menu performance, `FastAsyncGSBackend`, and Z precision
+  (`native/ps2_runtime/src/lib/gs/`)**: Integrates `FastAsyncGSBackend`
+  (`gs_fast_async_backend.cpp`), adds 512-bit `PageMask` bitmask tracking,
+  `TargetSpanCache`/`TexSpanCache` reuse in `GSCpuBackend`, cached `GSDrawState`
+  in `GS`, honors `TEST.ZTE` bit 16 in `MakePixelPipeline()` (`ZTE=0` maps to
+  `ZTST=ALWAYS`), and uses double-precision barycentric `Z` deltas in
+  `GSCpuBackend::DrawTriangle()` to prevent 1-LSB holes on constant-depth
+  mirrored UI quads.
+- **Integrated `FastVU1Interpreter` and `VU1BlockJit`
+  (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`,
+  `native/ps2_runtime/src/lib/vu/vu1_jit.cpp`)**: Built into `ps2_runtime` as
+  the default VU1 backend (`PS2X_VU1_FAST=0` falls back to the reference
+  `VU1Interpreter`).
+- **MPEG synchronous PCM backpressure and `0xB9` EOF
+  (`native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`)**: Fixes
+  `kMpegStrPCM = 2u` / `kMpegStrADPCM = 3u`, runs leaf audio callbacks
+  synchronously on a scratch frame below `$sp` honoring `0` backpressure
+  returns via `invokeSyncAudioCallback()`, and finalizes CD stream EOF on MPEG
+  Program End (`0xB9`).
+- **IOP `WaitEventFlag` and shared EE/IOP CD LBN map
+  (`native/ps2_iop/src/emulator/core/iop_kernel.cpp`,
+  `native/ps2_runtime/src/lib/iso_lbn_map.cpp`,
+  `native/ps2_runtime/src/lib/Kernel/Stubs/Helpers/Support.h`)**: Returns
+  `KE_EVF_ILPAT` (`-423`) immediately when `WaitEventFlag`/`PollEventFlag` is
+  called with `bits == 0`, and resolves real ISO9660 or `IopCdvd` virtual-ISO
+  LBNs in `registerCdFile()` (bumping fallback `kCdPseudoLbnStart` to
+  `0x01000000`).
 - **VIF1 linear unpack fast path
   (`native/ps2_runtime/src/lib/ps2_vif1_interpreter.cpp`)**: Adds an SSE4.1
   `unpackVif1LinearFast` fast path for common linear VIF1 `UNPACK` formats.

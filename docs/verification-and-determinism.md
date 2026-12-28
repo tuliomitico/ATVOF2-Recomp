@@ -114,11 +114,16 @@ You can also run any native test binary directly:
 upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions, and
 `JR`/`JALR` immediate VI writes.
 
-`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs five regression tests
-against `ps2_runtime`: recursive `dispatchGuestBranch()` checkpoint yield
-unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software `double` libm stub
-ABI (`$a0` -> `$v0`), GS Local-to-Host reverse VIF1 DMA (`DIR=0`), and pending
-DMAC1 interrupt delivery on `EnableDmac`/`iEnableDmac`.
+`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs twelve regression
+tests against `ps2_runtime` and `ps2_iop`: recursive `dispatchGuestBranch()`
+checkpoint yield unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software
+`double` libm stub ABI (`$a0` -> `$v0`), GS Local-to-Host reverse VIF1 DMA
+(`DIR=0`), pending DMAC1 interrupt delivery on `EnableDmac`/`iEnableDmac`,
+`fseek` negative-offset sign extension, EE `LQ`/`SQ` 16-byte alignment, FPU
+`FCR` reads and flags, IOP `WaitEventFlag(bits=0)` returning `-423`
+(`KE_EVF_ILPAT`), GS `TEST.ZTE=0` disabling depth testing, shared EE/IOP CD LBN
+resolution against the virtual ISO, and synchronous MPEG audio backpressure with
+`0xB9` Program End EOF.
 
 ## Python unit tests
 
