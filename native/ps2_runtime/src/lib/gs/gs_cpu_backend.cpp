@@ -905,10 +905,10 @@ namespace
     // Row ranges per participant: pixel estimates are only bounding boxes, and a participant can run on a
     // slow core or be preempted, so ranges down to single 8-row groups taken on demand keep every participant
     // busy until the batch ends (4 per participant left workers 16% idle in 3D scenes).
-    constexpr uint32_t kBandsPerWorker = 32u;
+    constexpr uint32_t kBandsPerWorker = 8u;
     constexpr uint64_t kMaxPendingPixels = 1u << 22u;
     // Below this, waking the workers costs more than drawing the batch on the calling thread.
-    constexpr uint64_t kMinParallelPixels = 16384u;
+    constexpr uint64_t kMinParallelPixels = 4096u;
 
     // T8H/T4HL/T4HH texels are the top byte of 32-bit words, which RGB24/Z24 writes never change, so such a
     // texture can share pages with a 24-bit colour or depth buffer without depending on what is drawn.
@@ -3334,10 +3334,22 @@ uint32_t GSCpuBackend::SampleTextureAxes(const TextureSampler &sampler, const Te
     uint32_t quad[4];
     sampler.fetchQuad(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw, static_cast<u32>(u.c0), static_cast<u32>(u.c1),
                       static_cast<u32>(v.c0), static_cast<u32>(v.c1), quad);
-    const uint32_t c00 = ConvertTexel(sampler, quad[0]);
-    const uint32_t c10 = ConvertTexel(sampler, quad[1]);
-    const uint32_t c01 = ConvertTexel(sampler, quad[2]);
-    const uint32_t c11 = ConvertTexel(sampler, quad[3]);
+    uint32_t c00, c10, c01, c11;
+    if (__builtin_expect(sampler.clut != nullptr, 1))
+    {
+        const uint32_t *clut = sampler.clut;
+        c00 = clut[static_cast<u8>(quad[0])];
+        c10 = clut[static_cast<u8>(quad[1])];
+        c01 = clut[static_cast<u8>(quad[2])];
+        c11 = clut[static_cast<u8>(quad[3])];
+    }
+    else
+    {
+        c00 = ConvertTexel(sampler, quad[0]);
+        c10 = ConvertTexel(sampler, quad[1]);
+        c01 = ConvertTexel(sampler, quad[2]);
+        c11 = ConvertTexel(sampler, quad[3]);
+    }
     if (fx >= 0.0f && fx <= 1.0f && fy >= 0.0f && fy <= 1.0f)
         return lerpTexels(c00, c10, c01, c11, fx, fy);
 
@@ -3743,11 +3755,58 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
             {
                 const int chunkEnd = std::min(spanX1, chunkX + kChunk - 1);
                 int count = 0;
-                for (int x = chunkX; x <= chunkEnd; ++x)
+                const float e0a = fy1 - fy2;
+                const float e0b = fx2 - fx1;
+                const float e1a = fy2 - fy0;
+                const float e1b = fx0 - fx2;
+                const float c0 = e0b * (py - fy2);
+                const float c1 = e1b * (py - fy2);
+                int x = chunkX;
+#if defined(__SSE4_1__)
+                const __m128 ve0a = _mm_set1_ps(e0a);
+                const __m128 ve1a = _mm_set1_ps(e1a);
+                const __m128 vc0 = _mm_set1_ps(c0);
+                const __m128 vc1 = _mm_set1_ps(c1);
+                const __m128 vfx2 = _mm_set1_ps(fx2);
+                const __m128 vwind = _mm_set1_ps(winding);
+                const __m128 vinv = _mm_set1_ps(invAbsDenom);
+                const __m128 vone = _mm_set1_ps(1.0f);
+                const __m128 vnegEps = _mm_set1_ps(-kEdgeEpsilon);
+                const __m128 voffsets = _mm_set_ps(3.5f, 2.5f, 1.5f, 0.5f);
+                for (; x + 3 <= chunkEnd; x += 4)
+                {
+                    const __m128 px = _mm_add_ps(_mm_set1_ps(static_cast<float>(x)), voffsets);
+                    const __m128 dx = _mm_sub_ps(px, vfx2);
+                    const __m128 vw0 = _mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(ve0a, dx), vc0), vwind), vinv);
+                    const __m128 vw1 = _mm_mul_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(ve1a, dx), vc1), vwind), vinv);
+                    const __m128 vw2 = _mm_sub_ps(_mm_sub_ps(vone, vw0), vw1);
+                    const __m128 fail = _mm_or_ps(_mm_or_ps(_mm_cmplt_ps(vw0, vnegEps), _mm_cmplt_ps(vw1, vnegEps)),
+                                                  _mm_cmplt_ps(vw2, vnegEps));
+                    const int passMask = (~_mm_movemask_ps(fail)) & 0xFu;
+                    if (passMask == 0)
+                        continue;
+                    alignas(16) float w0v[4], w1v[4], w2v[4];
+                    _mm_store_ps(w0v, vw0);
+                    _mm_store_ps(w1v, vw1);
+                    _mm_store_ps(w2v, vw2);
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        if (passMask & (1 << k))
+                        {
+                            xs[count] = x + k;
+                            w0s[count] = w0v[k];
+                            w1s[count] = w1v[k];
+                            w2s[count] = w2v[k];
+                            ++count;
+                        }
+                    }
+                }
+#endif
+                for (; x <= chunkEnd; ++x)
                 {
                     float px = static_cast<float>(x) + 0.5f;
-                    float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
-                    float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
+                    float w0 = ((e0a * (px - fx2) + c0) * winding) * invAbsDenom;
+                    float w1 = ((e1a * (px - fx2) + c1) * winding) * invAbsDenom;
                     float w2 = 1.0f - w0 - w1;
                     xs[count] = x;
                     w0s[count] = w0;

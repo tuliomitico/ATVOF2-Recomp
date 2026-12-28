@@ -395,6 +395,37 @@ void FastVU1Interpreter::progress_xgkick_cycles(uint64_t cycles) {
   const uint32_t size_mask = m_active_vu_data_size - 1u;
 
   while (m_xgkick.active && m_xgkick.cycle_credit >= 2u) {
+    if (__builtin_expect(fast_wrap && m_xgkick.current_tag_end != 0u &&
+                             m_xgkick.copied_bytes < m_xgkick.current_tag_end,
+                         1)) {
+      const uint32_t rem_tag_q =
+          (m_xgkick.current_tag_end - m_xgkick.copied_bytes) >> 4u;
+      const uint32_t credit_q = m_xgkick.cycle_credit >> 1u;
+      const uint32_t buf_q =
+          (XgkickPipeline::kBufferSize - m_xgkick.copied_bytes) >> 4u;
+      uint32_t batch_q = std::min(rem_tag_q, std::min(credit_q, buf_q));
+      if (__builtin_expect(batch_q > 0u, 1)) {
+        const uint32_t src =
+            (m_xgkick.source_address + m_xgkick.copied_bytes) & size_mask;
+        const uint32_t until_wrap_q = (m_active_vu_data_size - src) >> 4u;
+        batch_q = std::min(batch_q, until_wrap_q);
+        const uint32_t batch_bytes = batch_q << 4u;
+        std::memcpy(m_xgkick.packet.data() + m_xgkick.copied_bytes,
+                    m_active_vu_data + src, batch_bytes);
+        m_xgkick.copied_bytes += batch_bytes;
+        m_xgkick.cycle_credit -= batch_q << 1u;
+        if (m_xgkick.copied_bytes >= m_xgkick.current_tag_end) {
+          if (m_xgkick.current_tag_eop) {
+            finish_xgkick();
+          } else {
+            m_xgkick.current_tag_end = 0u;
+            m_xgkick.current_tag_eop = false;
+          }
+        }
+        continue;
+      }
+    }
+
     m_xgkick.cycle_credit -= 2u;
     if (m_xgkick.copied_bytes > XgkickPipeline::kBufferSize - 16u) {
       m_xgkick.active = false;
