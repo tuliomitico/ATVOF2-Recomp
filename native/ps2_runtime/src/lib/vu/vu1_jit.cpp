@@ -15,47 +15,77 @@
 namespace ps2_vu1 {
 namespace {
 
-alignas(16) constexpr uint32_t kJitExpMask[4] = {0x7F800000u, 0x7F800000u,
-                                                 0x7F800000u, 0x7F800000u};
-
-alignas(16) constexpr uint32_t kJitDestMask[16][4] = {
-    {0u, 0u, 0u, 0u},
-    {0u, 0u, 0u, 0xFFFFFFFFu},
-    {0u, 0u, 0xFFFFFFFFu, 0u},
-    {0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu},
-    {0u, 0xFFFFFFFFu, 0u, 0u},
-    {0u, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu},
-    {0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u},
-    {0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
-    {0xFFFFFFFFu, 0u, 0u, 0u},
-    {0xFFFFFFFFu, 0u, 0u, 0xFFFFFFFFu},
-    {0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0u},
-    {0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu},
-    {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u},
-    {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu},
-    {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u},
-    {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
+struct alignas(16) JitConsts {
+  uint32_t dest_mask[16][4];
+  uint32_t exp_mask[4];
+  uint32_t exp_fe_mask[4];
+  uint32_t abs_mask[4];
+  uint32_t sign_bit[4];
+  float itof_inv_scale[4][4];
+  float ftoi_scale[4][4];
 };
 
-alignas(16) constexpr float kJitItofInvScale[4][4] = {
-    {1.0f, 1.0f, 1.0f, 1.0f},
-    {1.0f / 16.0f, 1.0f / 16.0f, 1.0f / 16.0f, 1.0f / 16.0f},
-    {1.0f / 4096.0f, 1.0f / 4096.0f, 1.0f / 4096.0f, 1.0f / 4096.0f},
-    {1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f},
+constexpr JitConsts kJitConsts = {
+    {
+        {0u, 0u, 0u, 0u},
+        {0u, 0u, 0u, 0xFFFFFFFFu},
+        {0u, 0u, 0xFFFFFFFFu, 0u},
+        {0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu},
+        {0u, 0xFFFFFFFFu, 0u, 0u},
+        {0u, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu},
+        {0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u},
+        {0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
+        {0xFFFFFFFFu, 0u, 0u, 0u},
+        {0xFFFFFFFFu, 0u, 0u, 0xFFFFFFFFu},
+        {0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0u},
+        {0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu},
+        {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u},
+        {0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0xFFFFFFFFu},
+        {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u},
+        {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
+    },
+    {0x7F800000u, 0x7F800000u, 0x7F800000u, 0x7F800000u},
+    {0x7F000000u, 0x7F000000u, 0x7F000000u, 0x7F000000u},
+    {0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu},
+    {0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u},
+    {
+        {1.0f, 1.0f, 1.0f, 1.0f},
+        {1.0f / 16.0f, 1.0f / 16.0f, 1.0f / 16.0f, 1.0f / 16.0f},
+        {1.0f / 4096.0f, 1.0f / 4096.0f, 1.0f / 4096.0f, 1.0f / 4096.0f},
+        {1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f, 1.0f / 32768.0f},
+    },
+    {
+        {1.0f, 1.0f, 1.0f, 1.0f},
+        {16.0f, 16.0f, 16.0f, 16.0f},
+        {4096.0f, 4096.0f, 4096.0f, 4096.0f},
+        {32768.0f, 32768.0f, 32768.0f, 32768.0f},
+    },
 };
 
-alignas(16) constexpr float kJitFtoiScale[4][4] = {
-    {1.0f, 1.0f, 1.0f, 1.0f},
-    {16.0f, 16.0f, 16.0f, 16.0f},
-    {4096.0f, 4096.0f, 4096.0f, 4096.0f},
-    {32768.0f, 32768.0f, 32768.0f, 32768.0f},
-};
-
-alignas(16) constexpr uint32_t kJitAbsMask[4] = {
-    0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu};
-
-alignas(16) constexpr uint32_t kJitSignBit[4] = {
-    0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u};
+constexpr int32_t off_const_dest(uint8_t dest) {
+  return static_cast<int32_t>(offsetof(JitConsts, dest_mask)) +
+         static_cast<int32_t>(dest) * 16;
+}
+constexpr int32_t off_const_exp() {
+  return static_cast<int32_t>(offsetof(JitConsts, exp_mask));
+}
+constexpr int32_t off_const_exp_fe() {
+  return static_cast<int32_t>(offsetof(JitConsts, exp_fe_mask));
+}
+constexpr int32_t off_const_abs() {
+  return static_cast<int32_t>(offsetof(JitConsts, abs_mask));
+}
+constexpr int32_t off_const_sign() {
+  return static_cast<int32_t>(offsetof(JitConsts, sign_bit));
+}
+constexpr int32_t off_const_itof(uint32_t idx) {
+  return static_cast<int32_t>(offsetof(JitConsts, itof_inv_scale)) +
+         static_cast<int32_t>(idx) * 16;
+}
+constexpr int32_t off_const_ftoi(uint32_t idx) {
+  return static_cast<int32_t>(offsetof(JitConsts, ftoi_scale)) +
+         static_cast<int32_t>(idx) * 16;
+}
 
 inline uint64_t fnv1a_64(const uint8_t* data, uint32_t len) {
   uint64_t h = 14695981039346656037ull;
@@ -86,6 +116,9 @@ constexpr int32_t off_acc() {
 }
 constexpr int32_t off_q() {
   return static_cast<int32_t>(offsetof(VU1State, q));
+}
+constexpr int32_t off_p() {
+  return static_cast<int32_t>(offsetof(VU1State, p));
 }
 constexpr int32_t off_i() {
   return static_cast<int32_t>(offsetof(VU1State, i));
@@ -218,6 +251,20 @@ struct X64Emit {
     u8(0x4D);
     u8(0x89);
     u8(0xCF);  // mov r15, r9 (budget_end)
+    reload_consts();
+  }
+
+  // Reload r10 = &kJitConsts and xmm8 = kJitConsts.exp_mask (caller-saved,
+  // restored after any C++ helper call).
+  void reload_consts() {
+    u8(0x49);
+    u8(0xBA);
+    u64(reinterpret_cast<uint64_t>(&kJitConsts));  // mov r10, &kJitConsts
+    u8(0x45);
+    u8(0x0F);
+    u8(0x28);
+    u8(0x82);
+    i32(off_const_exp());  // movaps xmm8, [r10 + off_const_exp()]
   }
 
   void epilogue() {
@@ -374,6 +421,163 @@ struct X64Emit {
     u8(0x25);
     u32(imm);
   }
+  void or_eax_imm32(uint32_t imm) {
+    u8(0x0D);
+    u32(imm);
+  }
+  void cmp_eax_imm32(uint32_t imm) {
+    u8(0x3D);
+    u32(imm);
+  }
+  void test_eax_imm32(uint32_t imm) {
+    u8(0xA9);
+    u32(imm);
+  }
+  void sete_eax_bool() {
+    u8(0x0F);
+    u8(0x94);
+    u8(0xC0);  // sete al
+    u8(0x0F);
+    u8(0xB6);
+    u8(0xC0);  // movzx eax, al
+  }
+  void setne_eax_bool() {
+    u8(0x0F);
+    u8(0x95);
+    u8(0xC0);  // setne al
+    u8(0x0F);
+    u8(0xB6);
+    u8(0xC0);  // movzx eax, al
+  }
+  void cmp_byte_rbp_disp32_0(int32_t disp) {
+    u8(0x80);
+    u8(0xBD);
+    i32(disp);
+    u8(0x00);
+  }
+  void cmp_dword_rbp_disp32_0(int32_t disp) {
+    u8(0x83);
+    u8(0xBD);
+    i32(disp);
+    u8(0x00);
+  }
+  void mov_byte_rbp_disp32_imm8(int32_t disp, uint8_t v) {
+    u8(0xC6);
+    u8(0x85);
+    i32(disp);
+    u8(v);
+  }
+  void mov_dword_rbp_disp32_0(int32_t disp) {
+    u8(0xC7);
+    u8(0x85);
+    i32(disp);
+    u32(0u);
+  }
+  void mov_qword_rbp_disp32_neg1(int32_t disp) {
+    u8(0x48);
+    u8(0xC7);
+    u8(0x85);
+    i32(disp);
+    u32(0xFFFFFFFFu);
+  }
+  void mov_rbp_disp32_rax(int32_t disp) {
+    u8(0x48);
+    u8(0x89);
+    u8(0x85);
+    i32(disp);
+  }
+  void mov_rax_rbp_disp32(int32_t disp) {
+    u8(0x48);
+    u8(0x8B);
+    u8(0x85);
+    i32(disp);
+  }
+  void cmp_rax_rbp_disp32(int32_t disp) {
+    u8(0x48);
+    u8(0x3B);
+    u8(0x85);
+    i32(disp);
+  }
+  void mov_eax_rbp_disp32(int32_t disp) {
+    u8(0x8B);
+    u8(0x85);
+    i32(disp);
+  }
+  void movzx_eax_byte_rbp_disp32(int32_t disp) {
+    u8(0x0F);
+    u8(0xB6);
+    u8(0x85);
+    i32(disp);
+  }
+  void or_al_byte_rbp_disp32(int32_t disp) {
+    u8(0x0A);
+    u8(0x85);
+    i32(disp);
+  }
+  void cmp_rax_r14() {
+    u8(0x4C);
+    u8(0x39);
+    u8(0xF0);
+  }
+  void cmova_r14_rax() {
+    u8(0x4C);
+    u8(0x0F);
+    u8(0x47);
+    u8(0xF0);
+  }
+  void movd_eax_xmm(uint8_t xmm) {
+    u8(0x66);
+    u8(0x0F);
+    u8(0x7E);
+    u8(static_cast<uint8_t>(0xC0u | (xmm << 3)));
+  }
+  void divss_xmm1_xmm2() {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x5E);
+    u8(0xCA);
+  }
+  void divss_xmm_xmm(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x5E);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void movss_rbp_disp32_xmm1(int32_t disp) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x11);
+    u8(0x8D);
+    i32(disp);
+  }
+  void movss_xmm_xmm(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x10);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void mulss_xmm_xmm(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x59);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void addss_xmm_xmm(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x58);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void sqrtss_xmm_xmm(uint8_t dst, uint8_t src) {
+    u8(0xF3);
+    u8(0x0F);
+    u8(0x51);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void mov_eax_imm32(uint32_t imm) {
+    u8(0xB8);
+    u32(imm);
+  }
   void add_eax_ecx() {
     u8(0x01);
     u8(0xC8);
@@ -423,6 +627,53 @@ struct X64Emit {
     u8(0x45);
     u8(0x84);
     u8(0xDB);
+  }
+  void mov_ecx_eax() {
+    u8(0x89);
+    u8(0xC1);
+  }
+  void sub_ecx_rbp_disp32(int32_t disp) {
+    u8(0x2B);
+    u8(0x8D);
+    i32(disp);
+  }
+  void and_ecx_r13d() {
+    u8(0x44);
+    u8(0x21);
+    u8(0xE9);
+  }
+  void cmp_ecx_rbp_disp32(int32_t disp) {
+    u8(0x3B);
+    u8(0x8D);
+    i32(disp);
+  }
+  void push_rax() { u8(0x50); }
+  void pop_rax() { u8(0x58); }
+  void push_r11() {
+    u8(0x41);
+    u8(0x53);
+  }
+  void pop_r11() {
+    u8(0x41);
+    u8(0x5B);
+  }
+  void sub_rsp_8() {
+    u8(0x48);
+    u8(0x83);
+    u8(0xEC);
+    u8(0x08);
+  }
+  void add_rsp_8() {
+    u8(0x48);
+    u8(0x83);
+    u8(0xC4);
+    u8(0x08);
+  }
+  void lea_rsi_r14_disp32(int32_t disp) {
+    u8(0x49);
+    u8(0x8D);
+    u8(0xB6);
+    i32(disp);
   }
   void cmp_r14_r15() {
     u8(0x4D);
@@ -632,6 +883,155 @@ struct X64Emit {
     u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
   }
 
+  void movaps_xmm0_const(int32_t disp) {
+    u8(0x41);
+    u8(0x0F);
+    u8(0x28);
+    u8(0x82);
+    i32(disp);  // movaps xmm0, [r10 + disp]
+  }
+  void pand_xmm2_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0xD0);
+  }
+  void pcmpeqd_xmm2_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0x76);
+    u8(0xD0);
+  }
+  void pand_xmm3_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0xD8);
+  }
+  void pcmpeqd_xmm3_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0x76);
+    u8(0xD8);
+  }
+  void pand_xmm4_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0xE0);
+  }
+  void pcmpeqd_xmm4_xmm8() {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0x76);
+    u8(0xE0);
+  }
+  void pand_xmm3_const(int32_t disp) {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0x9A);
+    i32(disp);
+  }
+  void pcmpeqd_xmm3_const(int32_t disp) {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0x76);
+    u8(0x9A);
+    i32(disp);
+  }
+  void por_xmm(uint8_t dst, uint8_t src) {
+    u8(0x66);
+    u8(0x0F);
+    u8(0xEB);
+    u8(static_cast<uint8_t>(0xC0u | (dst << 3) | src));
+  }
+  void mulps_xmm2_const(int32_t disp) {
+    u8(0x41);
+    u8(0x0F);
+    u8(0x59);
+    u8(0x92);
+    i32(disp);
+  }
+  void pand_xmm2_const(int32_t disp) {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0x92);
+    i32(disp);
+  }
+  void pand_xmm1_const(int32_t disp) {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0xDB);
+    u8(0x8A);
+    i32(disp);
+  }
+  void pcmpeqd_xmm2_const(int32_t disp) {
+    u8(0x66);
+    u8(0x41);
+    u8(0x0F);
+    u8(0x76);
+    u8(0x92);
+    i32(disp);
+  }
+  void mulps_xmm1_const(int32_t disp) {
+    u8(0x41);
+    u8(0x0F);
+    u8(0x59);
+    u8(0x8A);
+    i32(disp);
+  }
+  void movups_xmm9_state(int32_t disp) {
+    u8(0x44);
+    u8(0x0F);
+    u8(0x10);
+    u8(0x8B);
+    i32(disp);
+  }
+  void movups_state_xmm9(int32_t disp) {
+    u8(0x44);
+    u8(0x0F);
+    u8(0x11);
+    u8(0x8B);
+    i32(disp);
+  }
+  void movaps_xmm9_xmm1() {
+    u8(0x44);
+    u8(0x0F);
+    u8(0x28);
+    u8(0xC9);
+  }
+  void movaps_xmm2_xmm9() {
+    u8(0x41);
+    u8(0x0F);
+    u8(0x28);
+    u8(0xD1);
+  }
+  void addps_xmm1_xmm9() {
+    u8(0x41);
+    u8(0x0F);
+    u8(0x58);
+    u8(0xC9);
+  }
+  void blendvps_xmm9_xmm1() {
+    u8(0x66);
+    u8(0x44);
+    u8(0x0F);
+    u8(0x38);
+    u8(0x14);
+    u8(0xC9);
+  }
   // Store xmm_val (must NOT be xmm0 or xmm3) into [rbx + disp] using dest mask.
   void store_state_dest(int32_t disp, uint8_t xmm_val, uint8_t dest) {
     if (dest == 0u) return;
@@ -640,7 +1040,7 @@ struct X64Emit {
       return;
     }
     movups_xmm_state(3, disp);
-    movups_xmm_abs(0, kJitDestMask[dest]);
+    movaps_xmm0_const(off_const_dest(dest));
     blendvps(3, xmm_val);
     movups_state_xmm(disp, 3);
   }
@@ -683,11 +1083,38 @@ struct X64Emit {
   }
 };
 
+struct AccCache {
+  bool loaded = false;
+  bool dirty = false;
+
+  void flush(X64Emit& e) {
+    if (dirty) {
+      e.movups_state_xmm9(off_acc());
+      dirty = false;
+    }
+  }
+  void flush_and_invalidate(X64Emit& e) {
+    flush(e);
+    loaded = false;
+  }
+};
+
 struct SlowFixup {
   size_t jnz_patch = 0;
   size_t resume_pos = 0;
   uint32_t raw_upper = 0;
   bool preserve_r11 = false;
+  bool flush_acc_before = false;
+  bool reload_acc_after = false;
+};
+
+struct XgkickStoreFixup {
+  size_t jb_patch = 0;
+  size_t resume_pos = 0;
+  uint32_t cycle_offset = 0;
+  bool preserve_r11 = false;
+  bool flush_acc_before = false;
+  bool reload_acc_after = false;
 };
 
 bool is_branch_lower(FastVU1Interpreter::LowerKind k) {
@@ -741,16 +1168,33 @@ bool upper_reads_q(uint32_t upper) {
   return false;
 }
 
-void emit_helper_commit(X64Emit& e, bool preserve_r11) {
+void emit_helper_commit(X64Emit& e, const VU1BlockJit::HostOffsets& offsets,
+                        AccCache& acc, bool preserve_r11) {
+  size_t jb_skip = 0u;
+  const bool guarded = (offsets.next_commit_cycle != 0);
+  if (guarded) {
+    e.cmp_r14_rbp_disp32(offsets.next_commit_cycle);
+    jb_skip = e.emit_jcc_rel32(0x82);  // jb skip (no pending commit ready)
+  }
+  if (acc.dirty) e.movups_state_xmm9(off_acc());
   if (preserve_r11) e.save_r11_slot();
   e.mov_rdi_rbp();
   e.mov_rsi_r14();
   e.call_ptr(
       reinterpret_cast<const void*>(&FastVU1Interpreter::jit_commit_if_ready));
+  e.reload_consts();
   if (preserve_r11) e.load_r11_slot();
+  if (guarded) {
+    if (acc.loaded) e.movups_xmm9_state(off_acc());
+    e.patch_rel32(jb_skip, e.pos);
+  } else {
+    acc.loaded = false;
+    acc.dirty = false;
+  }
 }
 
 void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
+                const VU1BlockJit::HostOffsets& offsets, AccCache& acc,
                 std::vector<SlowFixup>& slow_fixups, bool preserve_r11) {
   if (d.upper_is_nop) return;
   const uint32_t instr = d.upper;
@@ -761,24 +1205,50 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
   const uint8_t op = static_cast<uint8_t>(instr & 0x3Fu);
 
   if (upper_reads_q(instr)) {
-    emit_helper_commit(e, preserve_r11);
+    emit_helper_commit(e, offsets, acc, preserve_r11);
   }
 
-  auto emit_fmac_finish = [&](int32_t dst_off, bool skip_write) {
+  auto load_acc_into_xmm9 = [&]() {
+    if (!acc.loaded) {
+      e.movups_xmm9_state(off_acc());
+      acc.loaded = true;
+    }
+  };
+
+  auto emit_fmac_finish = [&](int32_t dst_off, bool skip_write,
+                              bool check_prod_xmm3 = false) {
     if (dest == 0u || skip_write) return;
-    // Check active lanes of xmm1 for Inf/NaN (exp == 0xFF).
+    // Check active lanes of xmm1 for Inf/NaN (exp == 0xFF) using pinned xmm8,
+    // and for MADD/MSUB/OPMSUB also check xmm3 product saturation (exp >= 0xFE).
     e.movaps(2, 1);
-    e.movups_xmm_abs(0, kJitExpMask);
-    e.pand(2, 0);
-    e.pcmpeqd(2, 0);
+    e.pand_xmm2_xmm8();
+    e.pcmpeqd_xmm2_xmm8();
+    if (check_prod_xmm3) {
+      e.pand_xmm3_const(off_const_exp_fe());
+      e.pcmpeqd_xmm3_const(off_const_exp_fe());
+      e.por_xmm(2, 3);
+    }
     if (dest != 0xFu) {
-      e.movups_xmm_abs(0, kJitDestMask[dest]);
-      e.pand(2, 0);
+      e.pand_xmm2_const(off_const_dest(dest));
     }
     e.ptest(2, 2);
     const size_t jnz = e.emit_jcc_rel32(0x85);  // jnz slow_path
-    e.store_state_dest(dst_off, 1, dest);
-    slow_fixups.push_back({jnz, e.pos, instr, preserve_r11});
+    const bool prev_dirty = acc.dirty;
+    if (dst_off == off_acc()) {
+      if (dest == 0xFu) {
+        e.movaps_xmm9_xmm1();
+      } else {
+        load_acc_into_xmm9();
+        e.movaps_xmm0_const(off_const_dest(dest));
+        e.blendvps_xmm9_xmm1();
+      }
+      acc.loaded = true;
+      acc.dirty = true;
+    } else {
+      e.store_state_dest(dst_off, 1, dest);
+    }
+    slow_fixups.push_back(
+        {jnz, e.pos, instr, preserve_r11, prev_dirty, acc.loaded});
   };
 
   auto emit_scalar_op = [&](int32_t dst_off, bool skip_write,
@@ -795,15 +1265,18 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.mulps(1, 2);
     } else if (kind == 3) {
       e.mulps(1, 2);
-      e.movups_xmm_state(2, off_acc());
-      e.addps(1, 2);
+      e.movaps(3, 1);
+      load_acc_into_xmm9();
+      e.addps_xmm1_xmm9();
     } else {
       e.mulps(1, 2);
-      e.movups_xmm_state(2, off_acc());
+      e.movaps(3, 1);
+      load_acc_into_xmm9();
+      e.movaps_xmm2_xmm9();
       e.subps(2, 1);
       e.movaps(1, 2);
     }
-    emit_fmac_finish(dst_off, skip_write);
+    emit_fmac_finish(dst_off, skip_write, kind >= 3);
   };
 
   auto emit_vec_op = [&](int32_t dst_off, bool skip_write, int kind) {
@@ -818,23 +1291,61 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.mulps(1, 2);
     } else if (kind == 3) {
       e.mulps(1, 2);
-      e.movups_xmm_state(2, off_acc());
-      e.addps(1, 2);
+      e.movaps(3, 1);
+      load_acc_into_xmm9();
+      e.addps_xmm1_xmm9();
     } else {
       e.mulps(1, 2);
-      e.movups_xmm_state(2, off_acc());
+      e.movaps(3, 1);
+      load_acc_into_xmm9();
+      e.movaps_xmm2_xmm9();
       e.subps(2, 1);
       e.movaps(1, 2);
     }
-    emit_fmac_finish(dst_off, skip_write);
+    emit_fmac_finish(dst_off, skip_write, kind >= 3);
+  };
+
+  // MAX/MINI with exact PS2 non-IEEE normalization: multiply by 1.0f under
+  // DAZ+FTZ to flush subnormals to signed zero, and check both inputs for
+  // exp==0xFF before maxps/minps (since SSE maxps/minps swallow NaN in op1).
+  auto emit_minmax_op = [&](int32_t rhs_off, bool is_scalar, bool is_min) {
+    if (fd == 0u || dest == 0u) return;
+    e.movups_xmm_state(1, off_vf(fs));
+    if (is_scalar) {
+      e.movss_xmm_state(2, rhs_off);
+      e.shufps(2, 2, 0x00);
+    } else {
+      e.movups_xmm_state(2, rhs_off);
+    }
+    e.mulps_xmm1_const(off_const_itof(0));
+    e.mulps_xmm2_const(off_const_itof(0));
+    e.movaps(3, 1);
+    e.pand_xmm3_xmm8();
+    e.pcmpeqd_xmm3_xmm8();
+    e.movaps(4, 2);
+    e.pand_xmm4_xmm8();
+    e.pcmpeqd_xmm4_xmm8();
+    e.por_xmm(3, 4);
+    if (dest != 0xFu) e.pand_xmm3_const(off_const_dest(dest));
+    e.ptest(3, 3);
+    const size_t jnz = e.emit_jcc_rel32(0x85);
+    if (is_min)
+      e.minps(1, 2);
+    else
+      e.maxps(1, 2);
+    e.store_state_dest(off_vf(fd), 1, dest);
+    slow_fixups.push_back(
+        {jnz, e.pos, instr, preserve_r11, acc.dirty, acc.loaded});
   };
 
   auto emit_slow_call = [&]() {
+    acc.flush_and_invalidate(e);
     if (preserve_r11) e.save_r11_slot();
     e.mov_rdi_rbp();
     e.mov_esi_imm32(instr);
     e.call_ptr(
         reinterpret_cast<const void*>(&FastVU1Interpreter::jit_upper_slow));
+    e.reload_consts();
     if (preserve_r11) e.load_r11_slot();
   };
 
@@ -867,6 +1378,20 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       emit_scalar_op(off_vf(fd), fd == 0u,
                      off_vf(ft) + static_cast<int32_t>(op & 3u) * 4, 4);
       return;
+    case 0x10:
+    case 0x11:
+    case 0x12:
+    case 0x13:  // MAXx/y/z/w
+      emit_minmax_op(off_vf(ft) + static_cast<int32_t>(op & 3u) * 4, true,
+                     false);
+      return;
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x17:  // MINIx/y/z/w
+      emit_minmax_op(off_vf(ft) + static_cast<int32_t>(op & 3u) * 4, true,
+                     true);
+      return;
     case 0x18:
     case 0x19:
     case 0x1A:
@@ -877,8 +1402,14 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
     case 0x1C:
       emit_scalar_op(off_vf(fd), fd == 0u, off_q(), 2);
       return;
+    case 0x1D:  // MAXi
+      emit_minmax_op(off_i(), true, false);
+      return;
     case 0x1E:
       emit_scalar_op(off_vf(fd), fd == 0u, off_i(), 2);
+      return;
+    case 0x1F:  // MINIi
+      emit_minmax_op(off_i(), true, true);
       return;
     case 0x20:
       emit_scalar_op(off_vf(fd), fd == 0u, off_q(), 0);
@@ -914,11 +1445,7 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       emit_vec_op(off_vf(fd), fd == 0u, 2);
       return;
     case 0x2B:  // MAX
-      if (fd == 0u || dest == 0u) return;
-      e.movups_xmm_state(1, off_vf(fs));
-      e.movups_xmm_state(2, off_vf(ft));
-      e.maxps(1, 2);
-      e.store_state_dest(off_vf(fd), 1, dest);
+      emit_minmax_op(off_vf(ft), false, false);
       return;
     case 0x2C:
       emit_vec_op(off_vf(fd), fd == 0u, 1);
@@ -926,12 +1453,26 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
     case 0x2D:
       emit_vec_op(off_vf(fd), fd == 0u, 4);
       return;
-    case 0x2F:  // MIN
+    case 0x2E:  // OPMSUB
       if (fd == 0u || dest == 0u) return;
+      if ((dest & 0x1u) != 0u) {
+        emit_slow_call();
+        return;
+      }
       e.movups_xmm_state(1, off_vf(fs));
+      e.shufps(1, 1, 0xC9u);  // {y, z, x, w}
       e.movups_xmm_state(2, off_vf(ft));
-      e.minps(1, 2);
-      e.store_state_dest(off_vf(fd), 1, dest);
+      e.shufps(2, 2, 0xD2u);  // {z, x, y, w}
+      e.mulps(1, 2);
+      e.movaps(3, 1);
+      load_acc_into_xmm9();
+      e.movaps_xmm2_xmm9();
+      e.subps(2, 1);
+      e.movaps(1, 2);
+      emit_fmac_finish(off_vf(fd), fd == 0u, true);
+      return;
+    case 0x2F:  // MIN
+      emit_minmax_op(off_vf(ft), false, true);
       return;
     case 0x3C:
     case 0x3D:
@@ -976,8 +1517,7 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
           e.movdqu_xmm_state(1, off_vf(fs));
           e.cvtdq2ps(1, 1);
           if (sp != 0x10u) {
-            e.movups_xmm_abs(2, kJitItofInvScale[sp - 0x10u]);
-            e.mulps(1, 2);
+            e.mulps_xmm1_const(off_const_itof(sp - 0x10u));
           }
           e.store_state_dest(off_vf(ft), 1, dest);
           return;
@@ -985,25 +1525,24 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
         case 0x14:
         case 0x15:
         case 0x16:
-        case 0x17: {  // FTOI0/4/12/15 (exact fast path; overflows/NaN fall back to jit_upper_slow)
+        case 0x17: {  // FTOI0/4/12/15 (exact fast path; overflows/NaN fall back
+                      // to jit_upper_slow)
           if (ft == 0u || dest == 0u) return;
           e.movups_xmm_state(1, off_vf(fs));
           if (sp != 0x14u) {
-            e.movups_xmm_abs(2, kJitFtoiScale[sp - 0x14u]);
-            e.mulps(1, 2);
+            e.mulps_xmm1_const(off_const_ftoi(sp - 0x14u));
           }
           e.cvttps2dq(1, 1);
           e.movaps(2, 1);
-          e.movups_xmm_abs(0, kJitSignBit);
-          e.pcmpeqd(2, 0);
+          e.pcmpeqd_xmm2_const(off_const_sign());
           if (dest != 0xFu) {
-            e.movups_xmm_abs(0, kJitDestMask[dest]);
-            e.pand(2, 0);
+            e.pand_xmm2_const(off_const_dest(dest));
           }
           e.ptest(2, 2);
           const size_t jnz = e.emit_jcc_rel32(0x85);
           e.store_state_dest(off_vf(ft), 1, dest);
-          slow_fixups.push_back({jnz, e.pos, instr, preserve_r11});
+          slow_fixups.push_back(
+              {jnz, e.pos, instr, preserve_r11, acc.dirty, acc.loaded});
           return;
         }
         case 0x18:
@@ -1016,25 +1555,29 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
         case 0x1C:
           emit_scalar_op(off_acc(), false, off_q(), 2);
           return;
-        case 0x1D:  // ABS
+        case 0x1D:  // ABS (flush subnormals via *1.0f; bail on exp==0xFF)
           if (ft == 0u || dest == 0u) return;
           e.movups_xmm_state(1, off_vf(fs));
-          e.movups_xmm_abs(0, kJitAbsMask);
-          e.pand(1, 0);
-          e.store_state_dest(off_vf(ft), 1, dest);
+          e.mulps_xmm1_const(off_const_itof(0));
+          e.pand_xmm1_const(off_const_abs());
+          emit_fmac_finish(off_vf(ft), ft == 0u);
           return;
         case 0x1E:
           emit_scalar_op(off_acc(), false, off_i(), 2);
           return;
-        case 0x1F:  // CLIP
+        case 0x1F: {  // CLIP (exact PS2 sign-magnitude limit check via jit_clip)
+          if (acc.dirty) e.movups_state_xmm9(off_acc());
           if (preserve_r11) e.save_r11_slot();
           e.mov_rdi_rbp();
           e.mov_esi_imm32(instr);
           e.mov_rdx_r14();
           e.call_ptr(
               reinterpret_cast<const void*>(&FastVU1Interpreter::jit_clip));
+          e.reload_consts();
           if (preserve_r11) e.load_r11_slot();
+          if (acc.loaded) e.movups_xmm9_state(off_acc());
           return;
+        }
         case 0x20:
           emit_scalar_op(off_acc(), false, off_q(), 0);
           return;
@@ -1074,6 +1617,19 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
         case 0x2D:
           emit_vec_op(off_acc(), false, 4);
           return;
+        case 0x2E:  // OPMULA
+          if (dest == 0u) return;
+          if ((dest & 0x1u) != 0u) {
+            emit_slow_call();
+            return;
+          }
+          e.movups_xmm_state(1, off_vf(fs));
+          e.shufps(1, 1, 0xC9u);
+          e.movups_xmm_state(2, off_vf(ft));
+          e.shufps(2, 2, 0xD2u);
+          e.mulps(1, 2);
+          emit_fmac_finish(off_acc(), false);
+          return;
         case 0x2F:
         case 0x30:
           return;
@@ -1088,8 +1644,25 @@ void emit_upper(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
   }
 }
 
+void emit_xgkick_store_guard(X64Emit& e,
+                             const VU1BlockJit::HostOffsets& offsets,
+                             const AccCache& acc,
+                             std::vector<XgkickStoreFixup>& store_fixups,
+                             uint32_t cycle_offset, bool preserve_r11) {
+  if (offsets.xgkick_guard_len == 0) return;
+  // Single macro-fused check on hot path (zero extra work when !XGKICK).
+  // Overlap range check + optional jit_sync_xgkick live in the cold stub.
+  e.cmp_dword_rbp_disp32_0(offsets.xgkick_guard_len);
+  const size_t jne = e.emit_jcc_rel32(0x85);
+  store_fixups.push_back(
+      {jne, e.pos, cycle_offset, preserve_r11, acc.dirty, acc.loaded});
+}
+
 void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
-                          bool preserve_r11) {
+                          const VU1BlockJit::HostOffsets& offsets,
+                          AccCache& acc,
+                          std::vector<XgkickStoreFixup>& store_fixups,
+                          uint32_t cycle_offset, bool preserve_r11) {
   if (d.i_bit) {
     e.mov_state_imm32(off_i(), normalize_imm_bits(d.lower));
     return;
@@ -1112,12 +1685,14 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       if (d.l_imm != 0) e.add_eax_imm32(static_cast<int32_t>(d.l_imm));
       e.shl_eax_4();
       e.and_eax_r13d();
+      emit_xgkick_store_guard(e, offsets, acc, store_fixups, cycle_offset,
+                              preserve_r11);
       e.movups_xmm_state(1, off_vf(d.l_fs));
       if (d.l_dest == 0xFu) {
         e.movups_vudata_xmm(1);
       } else {
         e.movups_xmm_vudata(3);
-        e.movups_xmm_abs(0, kJitDestMask[d.l_dest]);
+        e.movaps_xmm0_const(off_const_dest(d.l_dest));
         e.blendvps(3, 1);
         e.movups_vudata_xmm(3);
       }
@@ -1142,12 +1717,14 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
         e.movzx_eax_state16(off_vi(d.l_ft));
         e.shl_eax_4();
         e.and_eax_r13d();
+        emit_xgkick_store_guard(e, offsets, acc, store_fixups, cycle_offset,
+                                preserve_r11);
         e.movups_xmm_state(1, off_vf(d.l_fs));
         if (d.l_dest == 0xFu) {
           e.movups_vudata_xmm(1);
         } else {
           e.movups_xmm_vudata(3);
-          e.movups_xmm_abs(0, kJitDestMask[d.l_dest]);
+          e.movaps_xmm0_const(off_const_dest(d.l_dest));
           e.blendvps(3, 1);
           e.movups_vudata_xmm(3);
         }
@@ -1157,6 +1734,45 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
         e.add_eax_imm32(1);
         e.movsx_eax_ax();
         e.mov_state_eax(off_vi(d.l_ft));
+      }
+      return;
+    case FastVU1Interpreter::LowerLqd:
+      if (d.l_fs != 0u) {
+        e.mov_eax_state(off_vi(d.l_fs));
+        e.sub_eax_imm32(1);
+        e.movsx_eax_ax();
+        e.mov_state_eax(off_vi(d.l_fs));
+      }
+      if (d.l_ft != 0u && d.l_dest != 0u) {
+        e.movzx_eax_state16(off_vi(d.l_fs));
+        e.shl_eax_4();
+        e.and_eax_r13d();
+        e.movups_xmm_vudata(1);
+        e.store_state_dest(off_vf(d.l_ft), 1, d.l_dest);
+      }
+      return;
+    case FastVU1Interpreter::LowerSqd:
+      if (d.l_ft != 0u) {
+        e.mov_eax_state(off_vi(d.l_ft));
+        e.sub_eax_imm32(1);
+        e.movsx_eax_ax();
+        e.mov_state_eax(off_vi(d.l_ft));
+      }
+      if (d.l_dest != 0u) {
+        e.movzx_eax_state16(off_vi(d.l_ft));
+        e.shl_eax_4();
+        e.and_eax_r13d();
+        emit_xgkick_store_guard(e, offsets, acc, store_fixups, cycle_offset,
+                                preserve_r11);
+        e.movups_xmm_state(1, off_vf(d.l_fs));
+        if (d.l_dest == 0xFu) {
+          e.movups_vudata_xmm(1);
+        } else {
+          e.movups_xmm_vudata(3);
+          e.movaps_xmm0_const(off_const_dest(d.l_dest));
+          e.blendvps(3, 1);
+          e.movups_vudata_xmm(3);
+        }
       }
       return;
     case FastVU1Interpreter::LowerIlw: {
@@ -1174,17 +1790,50 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.mov_state_eax(off_vi(d.l_ft));
       return;
     }
+    case FastVU1Interpreter::LowerIlwr: {
+      if (d.l_ft == 0u) return;
+      const uint8_t dest = d.l_dest;
+      const uint8_t comp = (dest & 0x8u)   ? 0u
+                           : (dest & 0x4u) ? 1u
+                           : (dest & 0x2u) ? 2u
+                                           : 3u;
+      e.movzx_eax_state16(off_vi(d.l_fs));
+      e.shl_eax_4();
+      e.and_eax_r13d();
+      e.movsx_eax_vudata16_disp8(static_cast<uint8_t>(comp * 4u));
+      e.mov_state_eax(off_vi(d.l_ft));
+      return;
+    }
     case FastVU1Interpreter::LowerIsw: {
       if (d.l_dest == 0u) return;
       e.mov_eax_state(off_vi(d.l_fs));
       if (d.l_imm != 0) e.add_eax_imm32(static_cast<int32_t>(d.l_imm));
       e.shl_eax_4();
       e.and_eax_r13d();
+      emit_xgkick_store_guard(e, offsets, acc, store_fixups, cycle_offset,
+                              preserve_r11);
       // Zero-extended 16-bit vi[ft] stored to each active 32-bit lane.
       e.mov_ecx_state(off_vi(d.l_ft));
       e.u8(0x81);
       e.u8(0xE1);
       e.u32(0xFFFFu);  // and ecx, 0xFFFF
+      if (d.l_dest & 0x8u) e.mov_vudata_disp8_ecx(0);
+      if (d.l_dest & 0x4u) e.mov_vudata_disp8_ecx(4);
+      if (d.l_dest & 0x2u) e.mov_vudata_disp8_ecx(8);
+      if (d.l_dest & 0x1u) e.mov_vudata_disp8_ecx(12);
+      return;
+    }
+    case FastVU1Interpreter::LowerIswr: {
+      if (d.l_dest == 0u) return;
+      e.movzx_eax_state16(off_vi(d.l_fs));
+      e.shl_eax_4();
+      e.and_eax_r13d();
+      emit_xgkick_store_guard(e, offsets, acc, store_fixups, cycle_offset,
+                              preserve_r11);
+      e.mov_ecx_state(off_vi(d.l_ft));
+      e.u8(0x81);
+      e.u8(0xE1);
+      e.u32(0xFFFFu);
       if (d.l_dest & 0x8u) e.mov_vudata_disp8_ecx(0);
       if (d.l_dest & 0x4u) e.mov_vudata_disp8_ecx(4);
       if (d.l_dest & 0x2u) e.mov_vudata_disp8_ecx(8);
@@ -1261,8 +1910,39 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.shufps(1, 1, 0x00u);
       e.store_state_dest(off_vf(d.l_ft), 1, d.l_dest);
       return;
+    case FastVU1Interpreter::LowerMfp:
+      emit_helper_commit(e, offsets, acc, preserve_r11);
+      if (d.l_ft == 0u || d.l_dest == 0u) return;
+      e.movss_xmm_state(1, off_p());
+      e.shufps(1, 1, 0x00u);
+      e.store_state_dest(off_vf(d.l_ft), 1, d.l_dest);
+      return;
+    case FastVU1Interpreter::LowerFceq:
+      emit_helper_commit(e, offsets, acc, preserve_r11);
+      e.mov_eax_state(off_clip());
+      e.and_eax_imm32(0xFFFFFFu);
+      e.cmp_eax_imm32(d.lower & 0xFFFFFFu);
+      e.sete_eax_bool();
+      e.mov_state_eax(off_vi(1u));
+      return;
+    case FastVU1Interpreter::LowerFcand:
+      emit_helper_commit(e, offsets, acc, preserve_r11);
+      e.mov_eax_state(off_clip());
+      e.test_eax_imm32(d.lower & 0xFFFFFFu);
+      e.setne_eax_bool();
+      e.mov_state_eax(off_vi(1u));
+      return;
+    case FastVU1Interpreter::LowerFcor:
+      emit_helper_commit(e, offsets, acc, preserve_r11);
+      e.mov_eax_state(off_clip());
+      e.or_eax_imm32(d.lower & 0xFFFFFFu);
+      e.and_eax_imm32(0xFFFFFFu);
+      e.cmp_eax_imm32(0xFFFFFFu);
+      e.sete_eax_bool();
+      e.mov_state_eax(off_vi(1u));
+      return;
     case FastVU1Interpreter::LowerFcget:
-      emit_helper_commit(e, preserve_r11);
+      emit_helper_commit(e, offsets, acc, preserve_r11);
       if (d.l_ft == 0u) return;
       e.mov_eax_state(off_clip());
       e.and_eax_imm32(0x0FFFu);
@@ -1280,21 +1960,77 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.and_eax_imm32(0x3FFu);
       e.mov_state_eax(off_vi(d.l_ft));
       return;
-    case FastVU1Interpreter::LowerDiv:
+    case FastVU1Interpreter::LowerDiv: {
+      const bool fast_div_ok =
+          offsets.fdiv_valid != 0 && offsets.fdiv_ready_cycle != 0 &&
+          offsets.fdiv_value != 0 && offsets.fdiv_status_di != 0 &&
+          offsets.next_commit_cycle != 0;
+      if (fast_div_ok) {
+        const uint32_t fsf = d.l_fd & 3u;
+        const uint32_t ftf = (d.l_fd >> 2) & 3u;
+        // Fast path: no FDIV already in flight, finite non-zero normal den,
+        // non-Inf/NaN num -> hardware divss under active FTZ+DAZ+RZ MXCSR.
+        e.cmp_byte_rbp_disp32_0(offsets.fdiv_valid);
+        const size_t jne_busy = e.emit_jcc_rel32(0x85);
+        e.movss_xmm_state(2, off_vf(d.l_ft) + static_cast<int32_t>(ftf) * 4);
+        e.movd_eax_xmm(2);
+        e.and_eax_imm32(0x7F800000u);
+        const size_t jz_den0 = e.emit_jcc_rel32(0x84);
+        e.cmp_eax_imm32(0x7F800000u);
+        const size_t je_deninf = e.emit_jcc_rel32(0x84);
+        e.movss_xmm_state(1, off_vf(d.l_fs) + static_cast<int32_t>(fsf) * 4);
+        e.movd_eax_xmm(1);
+        e.and_eax_imm32(0x7F800000u);
+        e.cmp_eax_imm32(0x7F800000u);
+        const size_t je_numinf = e.emit_jcc_rel32(0x84);
+        e.divss_xmm1_xmm2();
+        e.movss_rbp_disp32_xmm1(offsets.fdiv_value);
+        e.mov_dword_rbp_disp32_0(offsets.fdiv_status_di);
+        e.mov_byte_rbp_disp32_imm8(offsets.fdiv_valid, 1u);
+        e.lea_rax_r14_disp8(7u);
+        e.mov_rbp_disp32_rax(offsets.fdiv_ready_cycle);
+        e.cmp_rax_rbp_disp32(offsets.next_commit_cycle);
+        const size_t jae_min = e.emit_jcc_rel32(0x83);
+        e.mov_rbp_disp32_rax(offsets.next_commit_cycle);
+        e.patch_rel32(jae_min, e.pos);
+        const size_t jmp_done = e.emit_jmp_rel32();
+
+        const size_t slow_div = e.pos;
+        e.patch_rel32(jne_busy, slow_div);
+        e.patch_rel32(jz_den0, slow_div);
+        e.patch_rel32(je_deninf, slow_div);
+        e.patch_rel32(je_numinf, slow_div);
+        if (acc.dirty) e.movups_state_xmm9(off_acc());
+        if (preserve_r11) e.save_r11_slot();
+        e.mov_rdi_rbp();
+        e.mov_esi_imm32(d.lower);
+        e.mov_rdx_r14();
+        e.call_ptr(reinterpret_cast<const void*>(&FastVU1Interpreter::jit_div));
+        e.mov_r14_rax();
+        e.reload_consts();
+        if (preserve_r11) e.load_r11_slot();
+        if (acc.loaded) e.movups_xmm9_state(off_acc());
+        e.patch_rel32(jmp_done, e.pos);
+        return;
+      }
+      acc.flush_and_invalidate(e);
       if (preserve_r11) e.save_r11_slot();
       e.mov_rdi_rbp();
       e.mov_esi_imm32(d.lower);
       e.mov_rdx_r14();
       e.call_ptr(reinterpret_cast<const void*>(&FastVU1Interpreter::jit_div));
       e.mov_r14_rax();
+      e.reload_consts();
       if (preserve_r11) e.load_r11_slot();
       return;
+    }
     case FastVU1Interpreter::LowerWaitq:
     case FastVU1Interpreter::LowerWaitp:
       // Resource stalls are emitted before emit_pair so upper + lower both
       // observe post-stall state.
       return;
     case FastVU1Interpreter::LowerXgkick:
+      acc.flush_and_invalidate(e);
       if (preserve_r11) e.save_r11_slot();
       if (d.l_fs == 0u) {
         e.mov_esi_imm32(0u);
@@ -1306,9 +2042,134 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.mov_rdx_r14();
       e.call_ptr(
           reinterpret_cast<const void*>(&FastVU1Interpreter::jit_xgkick));
+      e.reload_consts();
       if (preserve_r11) e.load_r11_slot();
       return;
     default:
+      if (d.lower_pipeline == FastVU1Interpreter::PipelineEfu) {
+        const uint8_t funct2 = static_cast<uint8_t>((d.lower & 0x3u) |
+                                                    ((d.lower >> 4) & 0x7Cu));
+        const bool is_inline_efu =
+            (funct2 == 0x70u || funct2 == 0x72u || funct2 == 0x73u ||
+             funct2 == 0x78u || funct2 == 0x79u || funct2 == 0x7Au);
+        const bool fast_efu_ok =
+            is_inline_efu && offsets.efu_mask != 0 &&
+            offsets.efu_resource_ready != 0 && offsets.efu0_ready_cycle != 0 &&
+            offsets.efu0_value != 0 && offsets.next_commit_cycle != 0;
+        if (fast_efu_ok) {
+          uint8_t latency = 12u;
+          switch (funct2) {
+            case 0x70u: latency = 11u; break;  // ESQR
+            case 0x72u: latency = 18u; break;  // ELENG
+            case 0x73u: latency = 24u; break;  // ERLENG
+            case 0x78u: latency = 12u; break;  // ESQRT
+            case 0x79u: latency = 18u; break;  // ERSQRT
+            case 0x7Au: latency = 12u; break;  // ERCPR
+            default: break;
+          }
+          // Fast path when EFU is idle, no pending commit, and result is normal
+          // positive finite.
+          e.cmp_byte_rbp_disp32_0(offsets.efu_mask);
+          const size_t jne_busy = e.emit_jcc_rel32(0x85);
+          e.cmp_r14_rbp_disp32(offsets.efu_resource_ready);
+          const size_t jb_res = e.emit_jcc_rel32(0x82);
+          e.cmp_r14_rbp_disp32(offsets.next_commit_cycle);
+          const size_t jae_commit = e.emit_jcc_rel32(0x83);
+
+          const int32_t vs_off = off_vf(vu_fs(d.lower));
+          const uint32_t comp = (d.lower >> 21) & 3u;
+          std::vector<size_t> slow_jumps;
+          if (funct2 == 0x70u || funct2 == 0x72u || funct2 == 0x73u) {
+            e.movss_xmm_state(1, vs_off + 0);
+            e.mulss_xmm_xmm(1, 1);
+            e.movss_xmm_state(2, vs_off + 4);
+            e.mulss_xmm_xmm(2, 2);
+            e.addss_xmm_xmm(1, 2);
+            e.movss_xmm_state(2, vs_off + 8);
+            e.mulss_xmm_xmm(2, 2);
+            e.addss_xmm_xmm(1, 2);
+            if (funct2 == 0x72u || funct2 == 0x73u) {
+              e.sqrtss_xmm_xmm(1, 1);
+            }
+            if (funct2 == 0x73u) {
+              e.movd_eax_xmm(1);
+              e.and_eax_imm32(0x7F800000u);
+              slow_jumps.push_back(e.emit_jcc_rel32(0x84));  // sum == 0
+              e.mov_eax_imm32(0x3F800000u);
+              e.movd_xmm_eax(2);
+              e.divss_xmm_xmm(2, 1);
+              e.movss_xmm_xmm(1, 2);
+            }
+          } else {
+            e.movss_xmm_state(1, vs_off + static_cast<int32_t>(comp) * 4);
+            e.movd_eax_xmm(1);
+            if (funct2 == 0x78u || funct2 == 0x79u) {
+              e.test_eax_eax();
+              slow_jumps.push_back(e.emit_jcc_rel32(0x88));  // negative (sign bit)
+              e.sqrtss_xmm_xmm(1, 1);
+            }
+            if (funct2 == 0x79u || funct2 == 0x7Au) {
+              e.movd_eax_xmm(1);
+              e.and_eax_imm32(0x7F800000u);
+              slow_jumps.push_back(e.emit_jcc_rel32(0x84));  // zero
+              e.mov_eax_imm32(0x3F800000u);
+              e.movd_xmm_eax(2);
+              e.divss_xmm_xmm(2, 1);
+              e.movss_xmm_xmm(1, 2);
+            }
+          }
+          // Bail to slow helper if result is Inf/NaN.
+          e.movd_eax_xmm(1);
+          e.and_eax_imm32(0x7F800000u);
+          e.cmp_eax_imm32(0x7F800000u);
+          slow_jumps.push_back(e.emit_jcc_rel32(0x84));
+
+          // Queue into m_efu[0] with exact latency and resource_ready.
+          e.movss_rbp_disp32_xmm1(offsets.efu0_value);
+          e.lea_rax_r14_disp8(static_cast<uint8_t>(latency));
+          e.mov_rbp_disp32_rax(offsets.efu0_ready_cycle);
+          e.cmp_rax_rbp_disp32(offsets.next_commit_cycle);
+          const size_t jae_min = e.emit_jcc_rel32(0x83);
+          e.mov_rbp_disp32_rax(offsets.next_commit_cycle);
+          e.patch_rel32(jae_min, e.pos);
+          e.lea_rax_r14_disp8(static_cast<uint8_t>(latency - 1u));
+          e.mov_rbp_disp32_rax(offsets.efu_resource_ready);
+          e.mov_byte_rbp_disp32_imm8(offsets.efu_mask, 1u);
+          const size_t jmp_done = e.emit_jmp_rel32();
+
+          const size_t slow_efu = e.pos;
+          e.patch_rel32(jne_busy, slow_efu);
+          e.patch_rel32(jb_res, slow_efu);
+          e.patch_rel32(jae_commit, slow_efu);
+          for (size_t sj : slow_jumps) e.patch_rel32(sj, slow_efu);
+          if (acc.dirty) e.movups_state_xmm9(off_acc());
+          if (preserve_r11) e.save_r11_slot();
+          e.mov_rdi_rbp();
+          e.mov_esi_imm32(d.lower);
+          e.mov_rdx_r14();
+          e.call_ptr(
+              reinterpret_cast<const void*>(&FastVU1Interpreter::jit_efu));
+          e.mov_r14_rax();
+          e.reload_consts();
+          if (preserve_r11) e.load_r11_slot();
+          if (acc.loaded) e.movups_xmm9_state(off_acc());
+          e.patch_rel32(jmp_done, e.pos);
+          return;
+        }
+        if (acc.dirty) e.movups_state_xmm9(off_acc());
+        if (preserve_r11) e.save_r11_slot();
+        e.mov_rdi_rbp();
+        e.mov_esi_imm32(d.lower);
+        e.mov_rdx_r14();
+        e.call_ptr(
+            reinterpret_cast<const void*>(&FastVU1Interpreter::jit_efu));
+        e.mov_r14_rax();
+        e.reload_consts();
+        if (preserve_r11) e.load_r11_slot();
+        if (acc.loaded) e.movups_xmm9_state(off_acc());
+        return;
+      }
+      acc.flush_and_invalidate(e);
       if (preserve_r11) e.save_r11_slot();
       e.mov_rdi_rbp();
       e.mov_esi_imm32(d.lower);
@@ -1316,6 +2177,7 @@ void emit_lower_nonbranch(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
       e.call_ptr(
           reinterpret_cast<const void*>(&FastVU1Interpreter::jit_lower_slow));
       e.mov_r14_rax();
+      e.reload_consts();
       if (preserve_r11) e.load_r11_slot();
       return;
   }
@@ -1401,13 +2263,16 @@ void emit_branch_eval(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
 }
 
 void emit_pair(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
-               std::vector<SlowFixup>& slow_fixups, bool is_branch,
-               uint8_t prev_delay_vi, uint32_t pair_pc, bool preserve_r11) {
+               const VU1BlockJit::HostOffsets& offsets, AccCache& acc,
+               std::vector<SlowFixup>& slow_fixups,
+               std::vector<XgkickStoreFixup>& store_fixups,
+               uint32_t cycle_offset, bool is_branch, uint8_t prev_delay_vi,
+               uint32_t pair_pc, bool preserve_r11) {
   if (d.upper_vf_shadow_reg != 0u) {
     const int32_t soff = off_vf(d.upper_vf_shadow_reg);
     e.movups_xmm_state(1, soff);
     e.movups_rsp_xmm1(16u);
-    emit_upper(e, d, slow_fixups, preserve_r11);
+    emit_upper(e, d, offsets, acc, slow_fixups, preserve_r11);
     e.movups_xmm_state(1, soff);
     e.movups_rsp_xmm1(32u);
     e.movups_xmm1_rsp(16u);
@@ -1415,16 +2280,18 @@ void emit_pair(X64Emit& e, const FastVU1Interpreter::DecodedPair& d,
     if (is_branch) {
       emit_branch_eval(e, d, prev_delay_vi, pair_pc);
     } else {
-      emit_lower_nonbranch(e, d, preserve_r11);
+      emit_lower_nonbranch(e, d, offsets, acc, store_fixups, cycle_offset,
+                           preserve_r11);
     }
     e.movups_xmm1_rsp(32u);
     e.movups_state_xmm(soff, 1);
   } else {
-    emit_upper(e, d, slow_fixups, preserve_r11);
+    emit_upper(e, d, offsets, acc, slow_fixups, preserve_r11);
     if (is_branch) {
       emit_branch_eval(e, d, prev_delay_vi, pair_pc);
     } else {
-      emit_lower_nonbranch(e, d, preserve_r11);
+      emit_lower_nonbranch(e, d, offsets, acc, store_fixups, cycle_offset,
+                           preserve_r11);
     }
   }
 }
@@ -1490,7 +2357,8 @@ void VU1BlockJit::try_chain(const CompiledBlock* prev, uint32_t next_pc,
   if (!m_code_buf || !prev || !next || !next->fn || !next->body_ptr) return;
   if (code_generation == UINT64_MAX || code_generation != m_verified_generation)
     return;
-  if (!prev->can_chain_out || next->entry_overflow) return;
+  if (!prev->can_chain_out || next->entry_overflow || next->ends_with_xgkick)
+    return;
   if (prev->ends_with_delay_vi_write && next->starts_with_branch) return;
 
   const uint32_t prev_slot = prev->start_pc >> 3;
@@ -1710,7 +2578,9 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
     const auto k = pair.lower_kind;
     return k == FastVU1Interpreter::LowerSq ||
            k == FastVU1Interpreter::LowerSqi ||
+           k == FastVU1Interpreter::LowerSqd ||
            k == FastVU1Interpreter::LowerIsw ||
+           k == FastVU1Interpreter::LowerIswr ||
            k == FastVU1Interpreter::LowerFallback;
   };
 
@@ -1958,10 +2828,14 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
 
   std::vector<SlowFixup> slow_fixups;
   slow_fixups.reserve(16u);
+  std::vector<XgkickStoreFixup> store_fixups;
+  store_fixups.reserve(16u);
 
   e.prologue();
+  while ((e.pos & 15u) != 0u) e.u8(0x90);  // Align loop_top / body_ptr to 16B
   result.body_ptr = e.base + e.pos;
   const size_t loop_top = e.pos;
+  AccCache acc{};
 
   uint32_t accum_cycles = 0u;
   auto flush_cycles = [&]() {
@@ -1985,6 +2859,10 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
         (!d.i_bit && (d.lower_kind == FastVU1Interpreter::LowerDiv ||
                       d.lower_kind == FastVU1Interpreter::LowerWaitq ||
                       d.lower_kind == FastVU1Interpreter::LowerWaitp ||
+                      d.lower_kind == FastVU1Interpreter::LowerMfp ||
+                      d.lower_kind == FastVU1Interpreter::LowerFceq ||
+                      d.lower_kind == FastVU1Interpreter::LowerFcand ||
+                      d.lower_kind == FastVU1Interpreter::LowerFcor ||
                       d.lower_kind == FastVU1Interpreter::LowerFcget ||
                       d.lower_kind == FastVU1Interpreter::LowerXgkick ||
                       d.lower_kind == FastVU1Interpreter::LowerFallback ||
@@ -1996,35 +2874,92 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
     }
 
     // Pre-pair resource stalls (so both upper and lower observe post-stall
-    // cycle/Q/P).
+    // cycle/Q/P). Guard WAITQ/WAITP inline against fdiv_valid/efu_mask so an
+    // already-idle unit pays zero C++ call overhead.
     if (!d.i_bit && d.has_resource_stall) {
       const bool upper_sensitive =
           !d.upper_is_nop && (upper_reads_q(d.upper) || upper_is_clip(d.upper));
       if (d.wait_q || (d.lower_pipeline == FastVU1Interpreter::PipelineFdiv &&
                        upper_sensitive)) {
-        if (is_delay) e.save_r11_slot();
-        e.mov_rdi_rbp();
-        e.mov_rsi_r14();
-        e.call_ptr(
-            reinterpret_cast<const void*>(&FastVU1Interpreter::jit_waitq));
-        e.mov_r14_rax();
-        if (is_delay) e.load_r11_slot();
+        const bool fast_waitq_ok =
+            m_offsets.fdiv_valid != 0 && m_offsets.fdiv_ready_cycle != 0 &&
+            m_offsets.fdiv_value != 0 && m_offsets.flag_mask != 0 &&
+            m_offsets.efu_mask != 0 && m_offsets.store_mask != 0 &&
+            m_offsets.next_commit_cycle != 0;
+        if (fast_waitq_ok) {
+          e.cmp_byte_rbp_disp32_0(m_offsets.fdiv_valid);
+          const size_t je_idle = e.emit_jcc_rel32(0x84);
+          // Fast path when ONLY FDIV is pending (no flag/EFU/store commits).
+          e.movzx_eax_byte_rbp_disp32(m_offsets.flag_mask);
+          e.or_al_byte_rbp_disp32(m_offsets.efu_mask);
+          e.or_al_byte_rbp_disp32(m_offsets.store_mask);
+          const size_t jnz_slow = e.emit_jcc_rel32(0x85);
+          e.mov_rax_rbp_disp32(m_offsets.fdiv_ready_cycle);
+          e.cmp_rax_r14();
+          e.cmova_r14_rax();
+          e.mov_eax_rbp_disp32(m_offsets.fdiv_value);
+          e.mov_state_eax(off_q());
+          e.mov_byte_rbp_disp32_imm8(m_offsets.fdiv_valid, 0u);
+          e.mov_qword_rbp_disp32_neg1(m_offsets.next_commit_cycle);
+          const size_t jmp_done = e.emit_jmp_rel32();
+
+          e.patch_rel32(jnz_slow, e.pos);
+          if (acc.dirty) e.movups_state_xmm9(off_acc());
+          if (is_delay) e.save_r11_slot();
+          e.mov_rdi_rbp();
+          e.mov_rsi_r14();
+          e.call_ptr(
+              reinterpret_cast<const void*>(&FastVU1Interpreter::jit_waitq));
+          e.mov_r14_rax();
+          e.reload_consts();
+          if (is_delay) e.load_r11_slot();
+          if (acc.loaded) e.movups_xmm9_state(off_acc());
+          e.patch_rel32(je_idle, e.pos);
+          e.patch_rel32(jmp_done, e.pos);
+        } else {
+          acc.flush_and_invalidate(e);
+          if (is_delay) e.save_r11_slot();
+          e.mov_rdi_rbp();
+          e.mov_rsi_r14();
+          e.call_ptr(
+              reinterpret_cast<const void*>(&FastVU1Interpreter::jit_waitq));
+          e.mov_r14_rax();
+          e.reload_consts();
+          if (is_delay) e.load_r11_slot();
+        }
       } else if (d.wait_p) {
+        size_t je_skip = 0u;
+        const bool guarded = (m_offsets.efu_mask != 0);
+        if (guarded) {
+          e.cmp_byte_rbp_disp32_0(m_offsets.efu_mask);
+          je_skip = e.emit_jcc_rel32(0x84);  // je skip
+        }
+        if (acc.dirty) e.movups_state_xmm9(off_acc());
         if (is_delay) e.save_r11_slot();
         e.mov_rdi_rbp();
         e.mov_rsi_r14();
         e.call_ptr(
             reinterpret_cast<const void*>(&FastVU1Interpreter::jit_waitp));
         e.mov_r14_rax();
+        e.reload_consts();
         if (is_delay) e.load_r11_slot();
+        if (guarded) {
+          if (acc.loaded) e.movups_xmm9_state(off_acc());
+          e.patch_rel32(je_skip, e.pos);
+        } else {
+          acc.loaded = false;
+          acc.dirty = false;
+        }
       } else if (d.lower_pipeline == FastVU1Interpreter::PipelineEfu &&
                  upper_sensitive) {
+        acc.flush_and_invalidate(e);
         if (is_delay) e.save_r11_slot();
         e.mov_rdi_rbp();
         e.mov_rsi_r14();
         e.call_ptr(
             reinterpret_cast<const void*>(&FastVU1Interpreter::jit_stall_efu));
         e.mov_r14_rax();
+        e.reload_consts();
         if (is_delay) e.load_r11_slot();
       }
     }
@@ -2047,21 +2982,25 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
             ? insns[i - 1u].vi_write_reg
             : 0u;
 
-    emit_pair(e, d, slow_fixups, is_br, prev_delay_vi, pair_pc, is_delay);
+    emit_pair(e, d, m_offsets, acc, slow_fixups, store_fixups, accum_cycles,
+              is_br, prev_delay_vi, pair_pc, is_delay);
 
     if (last_insn && save_old_vi) {
+      acc.flush_and_invalidate(e);
       if (is_delay) e.save_r11_slot();
       e.mov_rdi_rbp();
       e.mov_esi_imm32(d.vi_write_reg);
       e.mov_edx_slot_oldvi();
       e.call_ptr(reinterpret_cast<const void*>(
           &FastVU1Interpreter::jit_record_branch_vi));
+      e.reload_consts();
       if (is_delay) e.load_r11_slot();
     }
 
     ++accum_cycles;
   }
 
+  acc.flush(e);
   flush_cycles();
 
   const uint32_t fallthrough_pc = (pc >= code_size) ? 0u : pc;
@@ -2082,13 +3021,10 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
     const size_t jae_budget = e.emit_jcc_rel32(0x83);
     e.cmp_r14_rbp_disp32(m_offsets.next_commit_cycle);
     const size_t jae_commit = e.emit_jcc_rel32(0x83);
-    e.test_byte_rbp_disp32_1(m_offsets.xgkick_active);
-    const size_t jnz_xg = e.emit_jcc_rel32(0x85);
     const size_t jmp_chain = e.emit_jmp_rel32();
     const size_t epi_pos = e.pos;
     e.patch_rel32(jae_budget, epi_pos);
     e.patch_rel32(jae_commit, epi_pos);
-    e.patch_rel32(jnz_xg, epi_pos);
     e.patch_rel32(jmp_chain, epi_pos);
     e.mov_state_imm32(off_pc(), target_pc);
     if (is_branch_arm) {
@@ -2156,12 +3092,48 @@ VU1BlockJit::CompiledBlock VU1BlockJit::compile_block(uint32_t start_pc,
   // Emit out-of-line Inf/NaN slow paths for SSE upper ops.
   for (const auto& fix : slow_fixups) {
     e.patch_rel32(fix.jnz_patch, e.pos);
+    if (fix.flush_acc_before) e.movups_state_xmm9(off_acc());
     if (fix.preserve_r11) e.save_r11_slot();
     e.mov_rdi_rbp();
     e.mov_esi_imm32(fix.raw_upper);
     e.call_ptr(
         reinterpret_cast<const void*>(&FastVU1Interpreter::jit_upper_slow));
+    e.reload_consts();
     if (fix.preserve_r11) e.load_r11_slot();
+    if (fix.reload_acc_after) e.movups_xmm9_state(off_acc());
+    const size_t jmp_back = e.emit_jmp_rel32();
+    e.patch_rel32(jmp_back, fix.resume_pos);
+  }
+
+  // Emit out-of-line XGKICK overlap check + sync stubs for VU data stores.
+  for (const auto& fix : store_fixups) {
+    e.patch_rel32(fix.jb_patch, e.pos);
+    // Active XGKICK: check if store address eax overlaps [guard_start,
+    // guard_start + guard_len) mod data_size. Disjoint double-buffered stores
+    // jump straight back with zero C++ call.
+    e.mov_ecx_eax();
+    e.sub_ecx_rbp_disp32(m_offsets.xgkick_guard_start);
+    e.and_ecx_r13d();
+    e.cmp_ecx_rbp_disp32(m_offsets.xgkick_guard_len);
+    const size_t jae_disjoint = e.emit_jcc_rel32(0x83);
+    e.patch_rel32(jae_disjoint, fix.resume_pos);
+    if (fix.flush_acc_before) e.movups_state_xmm9(off_acc());
+    e.push_rax();
+    if (fix.preserve_r11)
+      e.push_r11();
+    else
+      e.sub_rsp_8();
+    e.mov_rdi_rbp();
+    e.lea_rsi_r14_disp32(static_cast<int32_t>(fix.cycle_offset));
+    e.call_ptr(
+        reinterpret_cast<const void*>(&FastVU1Interpreter::jit_sync_xgkick));
+    e.reload_consts();
+    if (fix.preserve_r11)
+      e.pop_r11();
+    else
+      e.add_rsp_8();
+    e.pop_rax();
+    if (fix.reload_acc_after) e.movups_xmm9_state(off_acc());
     const size_t jmp_back = e.emit_jmp_rel32();
     e.patch_rel32(jmp_back, fix.resume_pos);
   }

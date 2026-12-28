@@ -48,6 +48,21 @@ class VU1BlockJit {
   struct HostOffsets {
     int32_t next_commit_cycle = 0;
     int32_t xgkick_active = 0;
+    int32_t xgkick_guard_start = 0;
+    int32_t xgkick_guard_len = 0;
+    int32_t fdiv_valid = 0;
+    int32_t fdiv_ready_cycle = 0;
+    int32_t fdiv_value = 0;
+    int32_t fdiv_status_di = 0;
+    int32_t flag_mask = 0;
+    int32_t flag_pipeline = 0;
+    int32_t flag_entry_size = 0;
+    int32_t efu_mask = 0;
+    int32_t efu_resource_ready = 0;
+    int32_t efu0_ready_cycle = 0;
+    int32_t efu0_value = 0;
+    int32_t store_mask = 0;
+    int32_t working_clip = 0;
     int32_t last_jit_block = 0;
   };
 

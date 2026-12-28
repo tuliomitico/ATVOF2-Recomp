@@ -273,12 +273,11 @@ __attribute__((noinline)) void slow_madd_noflags(float* dst,
                               : normalize_operand(raw_vt_or_scalar[c]);
     const float ac = normalize_operand(raw_acc[c]);
     res[c] = subtract ? (ac - a * b) : (ac + a * b);
-    clamp_fmac_value_only(res[c], [&]() {
-      const long double p =
-          static_cast<long double>(a) * static_cast<long double>(b);
-      return subtract ? (static_cast<long double>(ac) - p)
-                      : (static_cast<long double>(ac) + p);
-    });
+    const long double p =
+        static_cast<long double>(a) * static_cast<long double>(b);
+    const long double exact = subtract ? (static_cast<long double>(ac) - p)
+                                       : (static_cast<long double>(ac) + p);
+    (void)normalize_fmac_exact(res[c], exact);
   }
   apply_dest(dst, res, dest);
 }
@@ -296,6 +295,24 @@ inline bool sse_has_active_inf(__m128 res, uint8_t dest) {
         _mm_load_si128(reinterpret_cast<const __m128i*>(kSseDestMask[dest])));
   }
   return _mm_testz_si128(inf, inf) == 0;
+}
+
+// Under RZ, finite overflow in prod = a * b saturates to +-FLT_MAX (exp==0xFE)
+// rather than +-Inf (exp==0xFF), so check prod exp>=0xFE alongside res
+// exp==0xFF to match VU1Interpreter's exact long-double MADD/MSUB semantics.
+inline bool sse_has_active_madd_overflow(__m128 prod, __m128 res,
+                                         uint8_t dest) {
+  const __m128i exp_ff = _mm_set1_epi32(0x7F800000);
+  const __m128i exp_fe = _mm_set1_epi32(0x7F000000);
+  __m128i bad = _mm_or_si128(
+      _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(res), exp_ff), exp_ff),
+      _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(prod), exp_fe), exp_fe));
+  if (dest != 0xFu) {
+    bad = _mm_and_si128(
+        bad,
+        _mm_load_si128(reinterpret_cast<const __m128i*>(kSseDestMask[dest])));
+  }
+  return _mm_testz_si128(bad, bad) == 0;
 }
 
 inline __m128 sse_madd_noflags(__m128 acc, __m128 a, __m128 b, bool subtract,

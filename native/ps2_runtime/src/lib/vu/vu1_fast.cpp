@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cfenv>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -29,9 +31,47 @@ FastVU1Interpreter::FastVU1Interpreter() {
       reinterpret_cast<const uint8_t*>(&m_next_commit_cycle) - base);
   offs.xgkick_active = static_cast<int32_t>(
       reinterpret_cast<const uint8_t*>(&m_xgkick.active) - base);
+  offs.xgkick_guard_start = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_xgkick.guard_start) - base);
+  offs.xgkick_guard_len = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_xgkick.guard_len) - base);
+  offs.fdiv_valid = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_fdiv_valid) - base);
+  offs.fdiv_ready_cycle = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_fdiv.ready_cycle) - base);
+  offs.fdiv_value = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_fdiv.value) - base);
+  offs.fdiv_status_di = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_fdiv.status_di) - base);
+  offs.flag_mask = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_flag_mask) - base);
+  offs.flag_pipeline = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(m_flag_pipeline.data()) - base);
+  offs.flag_entry_size = static_cast<int32_t>(sizeof(FlagPipelineEntry));
+  static_assert(sizeof(FlagPipelineEntry) == 40u, "VU1 JIT inline CLIP layout");
+  static_assert(offsetof(FlagPipelineEntry, ready_cycle) == 0u, "ready_cycle");
+  static_assert(offsetof(FlagPipelineEntry, issue_cycle) == 8u, "issue_cycle");
+  static_assert(offsetof(FlagPipelineEntry, clip) == 28u, "clip");
+  static_assert(offsetof(FlagPipelineEntry, writes_mac) == 32u, "writes_mac");
+  static_assert(offsetof(FlagPipelineEntry, writes_status) == 33u, "writes_status");
+  static_assert(offsetof(FlagPipelineEntry, writes_sticky) == 34u, "writes_sticky");
+  static_assert(offsetof(FlagPipelineEntry, writes_clip) == 35u, "writes_clip");
+  offs.efu_mask = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_efu_mask) - base);
+  offs.efu_resource_ready = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_efu_resource_ready) - base);
+  offs.efu0_ready_cycle = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_efu[0].ready_cycle) - base);
+  offs.efu0_value = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_efu[0].value) - base);
+  offs.store_mask = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_store_mask) - base);
+  offs.working_clip = static_cast<int32_t>(
+      reinterpret_cast<const uint8_t*>(&m_working_clip) - base);
   offs.last_jit_block = static_cast<int32_t>(
       reinterpret_cast<const uint8_t*>(&m_last_jit_block) - base);
   m_jit->set_host_offsets(offs);
+  m_perf_log = (std::getenv("PS2X_PERF_LOG") != nullptr);
   reset();
 }
 
@@ -298,6 +338,11 @@ void FastVU1Interpreter::commit_ready_pipelines() {
   const uint64_t cur = m_cycle;
 
   if (m_flag_mask != 0u) {
+    // Commit ready flag entries in chronological issue_cycle order so recycled
+    // bitmask slots (0..7) never overwrite a newer CLIP/MAC/STATUS entry with
+    // an older one when a JIT block advances across multiple ready cycles.
+    uint32_t ready_indices[kMaxFlagEntries];
+    uint32_t ready_count = 0u;
     uint32_t m = m_flag_mask;
     while (m) {
       const uint32_t idx = ctz32(m);
@@ -307,6 +352,25 @@ void FastVU1Interpreter::commit_ready_pipelines() {
         if (entry.ready_cycle < next_min) next_min = entry.ready_cycle;
         continue;
       }
+      ready_indices[ready_count++] = idx;
+      m_flag_mask &= static_cast<uint8_t>(~(1u << idx));
+    }
+    for (uint32_t i = 1u; i < ready_count; ++i) {
+      const uint32_t key = ready_indices[i];
+      const uint64_t key_issue = m_flag_pipeline[key].issue_cycle;
+      uint32_t j = i;
+      while (j > 0u &&
+             (m_flag_pipeline[ready_indices[j - 1u]].issue_cycle > key_issue ||
+              (m_flag_pipeline[ready_indices[j - 1u]].issue_cycle == key_issue &&
+               m_flag_pipeline[ready_indices[j - 1u]].writes_clip &&
+               !m_flag_pipeline[key].writes_clip))) {
+        ready_indices[j] = ready_indices[j - 1u];
+        --j;
+      }
+      ready_indices[j] = key;
+    }
+    for (uint32_t i = 0u; i < ready_count; ++i) {
+      const FlagPipelineEntry& entry = m_flag_pipeline[ready_indices[i]];
       if (entry.writes_mac) m_state.mac = entry.mac;
       if (entry.writes_status) {
         const uint32_t current = entry.status & 0xFu;
@@ -317,7 +381,6 @@ void FastVU1Interpreter::commit_ready_pipelines() {
         m_state.status = (m_state.status & 0x03Fu) | (entry.status & 0xFC0u);
       }
       if (entry.writes_clip) m_state.clip = entry.clip;
-      m_flag_mask &= static_cast<uint8_t>(~(1u << idx));
     }
   }
 
@@ -428,7 +491,9 @@ void FastVU1Interpreter::progress_xgkick_cycles(uint64_t cycles) {
 
     m_xgkick.cycle_credit -= 2u;
     if (m_xgkick.copied_bytes > XgkickPipeline::kBufferSize - 16u) {
+      report_reserved(false, 0xFFFFFFFBu);
       m_xgkick.active = false;
+      m_xgkick.guard_len = 0u;
       return;
     }
 
@@ -464,12 +529,15 @@ void FastVU1Interpreter::progress_xgkick_cycles(uint64_t cycles) {
         payload_bytes = static_cast<uint64_t>(nloop) * 16ull;
       } else {
         m_xgkick.active = false;
+        m_xgkick.guard_len = 0u;
         return;
       }
 
       const uint64_t tag_bytes = 16ull + payload_bytes;
       if (tag_bytes > XgkickPipeline::kBufferSize - qword_offset) {
+        report_reserved(false, 0xFFFFFFFBu);
         m_xgkick.active = false;
+        m_xgkick.guard_len = 0u;
         return;
       }
 
@@ -491,8 +559,29 @@ void FastVU1Interpreter::progress_xgkick_cycles(uint64_t cycles) {
   }
 }
 
+void FastVU1Interpreter::sync_xgkick_to(uint64_t target_cycle) {
+  if (!m_xgkick.active || target_cycle <= m_xgkick.synced_cycle) return;
+  const uint64_t delta = target_cycle - m_xgkick.synced_cycle;
+  m_xgkick.synced_cycle = target_cycle;
+  progress_xgkick_cycles(delta);
+}
+
+uint64_t FastVU1Interpreter::xgkick_cycles_for_current_tag() const {
+  if (!m_xgkick.active) return 0u;
+  if (m_xgkick.current_tag_end == 0u ||
+      m_xgkick.copied_bytes >= m_xgkick.current_tag_end) {
+    return (m_xgkick.cycle_credit >= 2u) ? 1u : (2u - m_xgkick.cycle_credit);
+  }
+  const uint32_t rem_q =
+      (m_xgkick.current_tag_end - m_xgkick.copied_bytes + 15u) >> 4u;
+  const uint64_t need = static_cast<uint64_t>(rem_q) * 2ull;
+  return (need > m_xgkick.cycle_credit) ? (need - m_xgkick.cycle_credit) : 1u;
+}
+
 void FastVU1Interpreter::finish_xgkick() {
   if (!m_xgkick.active) return;
+  const auto t0 = m_perf_log ? std::chrono::steady_clock::now()
+                             : std::chrono::steady_clock::time_point{};
   if (m_mxcsr_active) _mm_setcsr(m_saved_mxcsr);
   if (m_active_memory) {
     m_active_memory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(),
@@ -501,7 +590,13 @@ void FastVU1Interpreter::finish_xgkick() {
     m_active_gs->processGIFPacket(m_xgkick.packet.data(), m_xgkick.total_bytes);
   }
   if (m_mxcsr_active) _mm_setcsr(m_active_mxcsr);
+  if (m_perf_log) {
+    const auto t1 = std::chrono::steady_clock::now();
+    m_perf.xgkick_ns += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+  }
   m_xgkick.active = false;
+  m_xgkick.guard_len = 0u;
 }
 
 void FastVU1Interpreter::start_xgkick(uint32_t qword_address) {
@@ -510,7 +605,47 @@ void FastVU1Interpreter::start_xgkick(uint32_t qword_address) {
   m_xgkick.reset_header();
   m_xgkick.active = true;
   m_xgkick.source_address = source_address;
+  m_xgkick.cycle_credit = 1u;  // XGKICK's issue cycle counts toward PATH1.
   m_xgkick.issue_cycle = m_cycle;
+  m_xgkick.synced_cycle = m_cycle;
+  m_xgkick.guard_start = source_address;
+
+  // Pre-walk the GIF tag chain to bound the active XGKICK guard window so
+  // double-buffered VU1 stores to the other buffer stay in VU1BlockJit.
+  uint32_t guard_len = m_active_vu_data_size;
+  const bool fast_wrap =
+      ((m_active_vu_data_size & (m_active_vu_data_size - 1u)) == 0u) &&
+      ((source_address & 15u) == 0u);
+  if (fast_wrap) {
+    const uint32_t size_mask = m_active_vu_data_size - 1u;
+    uint32_t offset = 0u;
+    for (uint32_t tag_idx = 0u; tag_idx < 64u; ++tag_idx) {
+      if (offset + 16u > XgkickPipeline::kBufferSize) break;
+      uint64_t tag_lo = 0u;
+      std::memcpy(&tag_lo,
+                  m_active_vu_data + ((source_address + offset) & size_mask),
+                  sizeof(tag_lo));
+      const uint32_t nloop = static_cast<uint32_t>(tag_lo & 0x7FFFu);
+      const uint8_t flg = static_cast<uint8_t>((tag_lo >> 58) & 0x3u);
+      uint32_t nreg = static_cast<uint32_t>((tag_lo >> 60) & 0xFu);
+      if (nreg == 0u) nreg = 16u;
+      uint64_t payload = 0u;
+      if (flg == 0u)
+        payload = static_cast<uint64_t>(nloop) * nreg * 16ull;
+      else if (flg == 1u)
+        payload = (static_cast<uint64_t>(nloop) * nreg * 8ull + 15ull) & ~15ull;
+      else
+        payload = static_cast<uint64_t>(nloop) * 16ull;
+      const uint64_t tag_bytes = 16ull + payload;
+      if (tag_bytes > XgkickPipeline::kBufferSize - offset) break;
+      offset += static_cast<uint32_t>(tag_bytes);
+      if (((tag_lo >> 15) & 1u) != 0u) {
+        guard_len = std::min(offset, m_active_vu_data_size);
+        break;
+      }
+    }
+  }
+  m_xgkick.guard_len = guard_len;
 }
 
 void FastVU1Interpreter::advance_one_cycle() {
@@ -518,23 +653,40 @@ void FastVU1Interpreter::advance_one_cycle() {
   m_state.cycles = m_cycle;
   if (__builtin_expect(m_cycle >= m_next_commit_cycle, 0))
     commit_ready_pipelines();
-  if (__builtin_expect(m_xgkick.active, 0)) progress_xgkick();
+  if (__builtin_expect(m_xgkick.active, 0)) {
+    m_xgkick.synced_cycle = m_cycle;
+    progress_xgkick();
+  }
 }
 
 void FastVU1Interpreter::advance_to(uint64_t target_cycle) {
-  if (!m_xgkick.active) {
-    while (m_cycle < target_cycle) {
-      const uint64_t step = (m_next_commit_cycle < target_cycle)
-                                ? m_next_commit_cycle
-                                : target_cycle;
+  while (m_cycle < target_cycle) {
+    const uint64_t step = (m_next_commit_cycle < target_cycle)
+                              ? m_next_commit_cycle
+                              : target_cycle;
+    const uint64_t delta = step - m_cycle;
+    if (!m_xgkick.active) {
       m_cycle = step;
       m_state.cycles = m_cycle;
       commit_ready_pipelines();
+    } else if (m_store_mask != 0u && step >= m_next_commit_cycle) {
+      if (delta > 1u) progress_xgkick_cycles(delta - 1u);
+      m_cycle = step;
+      m_state.cycles = m_cycle;
+      commit_ready_pipelines();
+      if (m_xgkick.active) {
+        m_xgkick.synced_cycle = m_cycle;
+        progress_xgkick_cycles(1u);
+      }
+    } else {
+      m_cycle = step;
+      m_state.cycles = m_cycle;
+      commit_ready_pipelines();
+      if (m_xgkick.active) {
+        m_xgkick.synced_cycle = m_cycle;
+        progress_xgkick_cycles(delta);
+      }
     }
-    return;
-  }
-  while (m_cycle < target_cycle) {
-    advance_one_cycle();
   }
 }
 
@@ -558,8 +710,16 @@ void FastVU1Interpreter::flush_pipelines() {
       m_cycle = target;
       m_state.cycles = m_cycle;
       commit_ready_pipelines();
-    } else {
+    } else if (m_store_mask != 0u) {
       advance_one_cycle();
+    } else {
+      uint64_t target = m_cycle + xgkick_cycles_for_current_tag();
+      if (m_next_commit_cycle != UINT64_MAX && m_next_commit_cycle > m_cycle &&
+          m_next_commit_cycle < target) {
+        target = m_next_commit_cycle;
+      }
+      if (target <= m_cycle) target = m_cycle + 1u;
+      advance_to(target);
     }
   }
 }
@@ -601,9 +761,11 @@ uint64_t FastVU1Interpreter::calculate_pair_ready_cycle(
       if (m_efu[idx].ready_cycle > ready) ready = m_efu[idx].ready_cycle;
     }
   }
-  if (decoded.lower_pipeline == PipelineXgkick && m_xgkick.active &&
-      m_cycle + 1u > ready)
-    ready = m_cycle + 1u;
+  if (decoded.lower_pipeline == PipelineXgkick && m_xgkick.active) {
+    const uint64_t wait_cycles =
+        (m_store_mask == 0u) ? xgkick_cycles_for_current_tag() : 1u;
+    if (m_cycle + wait_cycles > ready) ready = m_cycle + wait_cycles;
+  }
 
   return ready;
 }
@@ -781,6 +943,15 @@ FastVU1Interpreter::DecodedPair FastVU1Interpreter::decode_pair(uint64_t raw) {
         decoded.l_imm = static_cast<int16_t>((linstr & 0x7FFu) |
                                              ((linstr >> 10) & 0x7800u));
         break;
+      case 0x10:
+        decoded.lower_kind = LowerFceq;
+        break;
+      case 0x12:
+        decoded.lower_kind = LowerFcand;
+        break;
+      case 0x13:
+        decoded.lower_kind = LowerFcor;
+        break;
       case 0x1C:
         decoded.lower_kind = LowerFcget;
         decoded.l_ft = vu_vit(linstr);
@@ -885,6 +1056,16 @@ FastVU1Interpreter::DecodedPair FastVU1Interpreter::decode_pair(uint64_t raw) {
                 decoded.l_fs = vu_fs(linstr);
                 decoded.l_ft = vu_vit(linstr);
                 break;
+              case 0x36:
+                decoded.lower_kind = LowerLqd;
+                decoded.l_ft = vu_ft(linstr);
+                decoded.l_fs = vu_vis(linstr);
+                break;
+              case 0x37:
+                decoded.lower_kind = LowerSqd;
+                decoded.l_fs = vu_fs(linstr);
+                decoded.l_ft = vu_vit(linstr);
+                break;
               case 0x38:
                 decoded.lower_kind = LowerDiv;
                 decoded.l_fs = vu_fs(linstr);
@@ -906,6 +1087,20 @@ FastVU1Interpreter::DecodedPair FastVU1Interpreter::decode_pair(uint64_t raw) {
                 decoded.l_fs = vu_vis(linstr);
                 decoded.l_ft = vu_ft(linstr);
                 break;
+              case 0x3E:
+                decoded.lower_kind = LowerIlwr;
+                decoded.l_ft = vu_vit(linstr);
+                decoded.l_fs = vu_vis(linstr);
+                break;
+              case 0x3F:
+                decoded.lower_kind = LowerIswr;
+                decoded.l_ft = vu_vit(linstr);
+                decoded.l_fs = vu_vis(linstr);
+                break;
+              case 0x64:
+                decoded.lower_kind = LowerMfp;
+                decoded.l_ft = vu_ft(linstr);
+                break;
               case 0x68:
                 decoded.lower_kind = LowerXtop;
                 decoded.l_ft = vu_vit(linstr);
@@ -917,6 +1112,23 @@ FastVU1Interpreter::DecodedPair FastVU1Interpreter::decode_pair(uint64_t raw) {
               case 0x6C:
                 decoded.lower_kind = LowerXgkick;
                 decoded.l_fs = vu_vis(linstr);
+                break;
+              // EFU ops read a 5-bit VF source register (vf0..vf31), not the
+              // 4-bit VI default set at case 0x40 above.
+              case 0x70:
+              case 0x71:
+              case 0x72:
+              case 0x73:
+              case 0x74:
+              case 0x75:
+              case 0x76:
+              case 0x78:
+              case 0x79:
+              case 0x7A:
+              case 0x7C:
+              case 0x7D:
+              case 0x7E:
+                decoded.l_fs = vu_fs(linstr);
                 break;
               case 0x7B:
                 decoded.lower_kind = LowerWaitp;
@@ -954,8 +1166,9 @@ FastVU1Interpreter::DecodedPair FastVU1Interpreter::decode_pair(uint64_t raw) {
   }
   if (!decoded.lower_is_nop && decoded.lower_vf_write.reg == 0u &&
       (decoded.lower_kind == LowerLq || decoded.lower_kind == LowerLqi ||
-       decoded.lower_kind == LowerMove || decoded.lower_kind == LowerMr32 ||
-       decoded.lower_kind == LowerMfir ||
+       decoded.lower_kind == LowerLqd || decoded.lower_kind == LowerMove ||
+       decoded.lower_kind == LowerMr32 || decoded.lower_kind == LowerMfir ||
+       decoded.lower_kind == LowerMfp ||
        decoded.lower_kind == LowerFallback)) {
     ctrl |= kCtrlWritesVf0;
   }
@@ -975,20 +1188,69 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
       m_scanned_code_size == code_size && m_scanned_generation == generation;
   const uint32_t pair_count = code_size / 8u;
 
+  auto is_status_read_op = [](uint32_t op_hi) -> bool {
+    // 0x14=FSEQ, 0x16=FSAND, 0x17=FSOR read STATUS (including sticky bits).
+    return op_hi == 0x14u || op_hi == 0x16u || op_hi == 0x17u;
+  };
+  auto is_mac_read_op = [](uint32_t op_hi) -> bool {
+    // 0x18=FMEQ, 0x1A=FMAND, 0x1B=FMOR read ONLY MAC (from FMAC 4 cycles ago).
+    return op_hi == 0x18u || op_hi == 0x1Au || op_hi == 0x1Bu;
+  };
+  auto is_flag_read_op = [&](uint32_t op_hi) -> bool {
+    return is_status_read_op(op_hi) || is_mac_read_op(op_hi);
+  };
+
   if (!cache_valid) {
-    bool any_reads_flags = false;
+    bool any_reads_status = false;
+    bool any_reads_mac = false;
+    m_mac_live.fill(0u);
     for (uint32_t i = 0u; i < pair_count; ++i) {
       uint64_t raw = 0u;
       std::memcpy(&raw, vu_code + i * 8u, 8u);
       if ((raw >> 63) != 0u) continue;  // I-bit: lower word is float immediate
       const uint32_t lo = static_cast<uint32_t>(raw);
       const uint32_t op_hi = (lo >> 25) & 0x7Fu;
-      if (op_hi >= 0x14u && op_hi <= 0x1Bu) {
-        any_reads_flags = true;
-        break;
+      if (is_status_read_op(op_hi)) {
+        any_reads_status = true;
+      } else if (is_mac_read_op(op_hi)) {
+        any_reads_mac = true;
+        // Mark the MAC-read slot and the 8 preceding sequential slots so
+        // VU1BlockJit hands control to the TrackFlags=true interpreter well
+        // before FMAC latency (4 cycles) reaches FMEQ/FMAND/FMOR.
+        const uint32_t lo_s = (i > 8u) ? (i - 8u) : 0u;
+        for (uint32_t k = lo_s; k <= i; ++k) {
+          m_mac_live[k] = 1u;
+        }
+        // Also mark the delay slot if this is a branch delay slot.
+        if (i + 1u < pair_count) m_mac_live[i + 1u] = 1u;
       }
     }
-    m_global_code_reads_mac_or_status = any_reads_flags;
+    // If any direct branch targets a MAC-live slot, mark the branch + delay
+    // slot too so a JIT block never jumps directly into a MAC-read window.
+    if (any_reads_mac && !any_reads_status) {
+      for (uint32_t i = 0u; i < pair_count; ++i) {
+        uint64_t raw = 0u;
+        std::memcpy(&raw, vu_code + i * 8u, 8u);
+        if ((raw >> 63) != 0u) continue;
+        const uint32_t lo = static_cast<uint32_t>(raw);
+        const uint32_t op_hi = (lo >> 25) & 0x7Fu;
+        const bool is_branch =
+            op_hi == 0x20u || op_hi == 0x21u || op_hi == 0x28u ||
+            op_hi == 0x29u || (op_hi >= 0x2Cu && op_hi <= 0x2Fu);
+        if (!is_branch) continue;
+        const int32_t imm = vu_imm11(lo);
+        const uint32_t target_slot =
+            (((i * 8u) + 8u + static_cast<uint32_t>(imm * 8)) & 0x3FFFu) >> 3;
+        if (target_slot < pair_count && m_mac_live[target_slot]) {
+          const uint32_t lo_s = (i > 6u) ? (i - 6u) : 0u;
+          for (uint32_t k = lo_s; k <= i && k < pair_count; ++k)
+            m_mac_live[k] = 1u;
+          if (i + 1u < pair_count) m_mac_live[i + 1u] = 1u;
+        }
+      }
+    }
+    m_global_code_reads_status = any_reads_status;
+    m_global_code_reads_mac_or_status = any_reads_status || any_reads_mac;
     m_scanned_vu_code = vu_code;
     m_scanned_memory = memory;
     m_scanned_code_size = code_size;
@@ -996,6 +1258,7 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
     m_entry_flag_state.fill(0u);
   }
 
+  m_mac_only_mode = false;
   if (!m_global_code_reads_mac_or_status) {
     m_code_reads_mac_or_status = false;
     return;
@@ -1008,28 +1271,165 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
   }
   const uint8_t cached = m_entry_flag_state[entry_slot];
   if (cached != 0u) {
-    m_code_reads_mac_or_status = (cached == 2u);
+    if (cached == 2u && !m_global_code_reads_status) {
+      // This entry reaches MAC reads (FMEQ/FMAND/FMOR) while sticky STATUS is
+      // never read anywhere in VU1 code; keep full JIT outside m_mac_live.
+      m_code_reads_mac_or_status = false;
+      m_mac_only_mode = true;
+    } else {
+      m_code_reads_mac_or_status = (cached == 2u);
+    }
     return;
   }
 
-  // Reachability scan from m_state.pc: one microprogram reading MAC/Status
-  // flags elsewhere in the 16 KiB buffer must not disable VU1BlockJit for
-  // independent microprograms that never touch flags.
+  // Reachability + sound constant-target dataflow for JR/JALR from m_state.pc:
+  // resolves BAL/JALR return targets and IADDIU/IADDI viX, vi0, imm jump
+  // targets so microprograms using subroutines or static jumps stay in
+  // VU1BlockJit even when an unrelated microprogram reads MAC/Status flags.
   uint64_t visited[kMaxDecodedPairs / 64u]{};
-  uint16_t queue[kMaxDecodedPairs];
+  uint16_t def_mask[kMaxDecodedPairs]{};
+  uint16_t queue[kMaxDecodedPairs * 4u];
   uint32_t q_head = 0u;
   uint32_t q_tail = 0u;
-  auto push_slot = [&](uint32_t s) {
-    if (s >= pair_count) return;
-    const uint64_t bit = 1ull << (s & 63u);
-    if (visited[s >> 6] & bit) return;
-    visited[s >> 6] |= bit;
-    queue[q_tail++] = static_cast<uint16_t>(s);
+  constexpr uint32_t kQueueCap = kMaxDecodedPairs * 4u;
+
+  uint16_t known_targets[16][16]{};
+  uint8_t known_count[16]{};
+  known_targets[0][0] = 0u;
+  known_count[0] = 1u;
+  uint16_t tainted_mask = 0u;
+  uint16_t jr_used_mask = 0u;
+  bool reads_flags = false;
+  const char* reject_reason = nullptr;
+  uint32_t reject_pc = 0u;
+  uint32_t reject_op = 0u;
+  auto note_reject = [&](const char* reason, uint32_t slot, uint32_t op) {
+    if (!reads_flags) {
+      reads_flags = true;
+      reject_reason = reason;
+      reject_pc = slot * 8u;
+      reject_op = op;
+    }
   };
 
-  bool reads_flags = false;
-  push_slot(entry_slot);
-  while (q_head < q_tail) {
+  auto push_slot = [&](uint32_t s, uint16_t in_def) {
+    if (s >= pair_count || reads_flags) return;
+    const uint64_t bit = 1ull << (s & 63u);
+    if ((visited[s >> 6] & bit) == 0u) {
+      visited[s >> 6] |= bit;
+      def_mask[s] = in_def;
+      if (q_tail < kQueueCap) {
+        queue[q_tail++] = static_cast<uint16_t>(s);
+      } else {
+        reads_flags = true;
+      }
+      return;
+    }
+    const uint16_t merged = static_cast<uint16_t>(def_mask[s] & in_def);
+    if (merged != def_mask[s]) {
+      def_mask[s] = merged;
+      if (q_tail < kQueueCap) {
+        queue[q_tail++] = static_cast<uint16_t>(s);
+      } else {
+        reads_flags = true;
+      }
+    }
+  };
+
+  auto taint_vi = [&](uint8_t reg) {
+    if (reg == 0u || reg >= 16u) return;
+    tainted_mask |= static_cast<uint16_t>(1u << reg);
+    if ((jr_used_mask & static_cast<uint16_t>(1u << reg)) != 0u) {
+      note_reject("target_overflow", 0u, reg);
+    }
+  };
+
+  auto add_const_target = [&](uint8_t reg, uint16_t target_slot) {
+    if (reg == 0u || reg >= 16u) return;
+    if ((tainted_mask & static_cast<uint16_t>(1u << reg)) != 0u) return;
+    for (uint8_t i = 0u; i < known_count[reg]; ++i) {
+      if (known_targets[reg][i] == target_slot) return;
+    }
+    if (known_count[reg] < 16u) {
+      known_targets[reg][known_count[reg]++] = target_slot;
+      if ((jr_used_mask & static_cast<uint16_t>(1u << reg)) != 0u) {
+        push_slot(target_slot, 0x0001u);
+      }
+    } else {
+      taint_vi(reg);
+    }
+  };
+
+  // Classifies a non-branch lower instruction's VI write effect, returning the
+  // updated def_mask after executing the instruction.
+  auto apply_lower_vi_effect = [&](uint32_t s, uint32_t lo,
+                                   uint16_t cur_def) -> uint16_t {
+    const uint32_t op_hi = (lo >> 25) & 0x7Fu;
+    const uint8_t vi_t = vu_vit(lo);
+    const uint8_t vi_s = vu_vis(lo);
+    const uint8_t vi_d = vu_vid(lo);
+    switch (op_hi) {
+      case 0x08u: {  // IADDIU
+        const uint16_t imm = static_cast<uint16_t>((lo & 0x7FFu) |
+                                                   ((lo >> 10) & 0x7800u));
+        if (vi_s == 0u && vi_t != 0u) {
+          add_const_target(vi_t, static_cast<uint16_t>(imm & 0x7FFu));
+          return static_cast<uint16_t>(cur_def | (1u << vi_t));
+        }
+        return static_cast<uint16_t>(cur_def & ~(1u << vi_t));
+      }
+      case 0x09u: {  // ISUBIU
+        const uint16_t imm = static_cast<uint16_t>((lo & 0x7FFu) |
+                                                   ((lo >> 10) & 0x7800u));
+        if (vi_s == 0u && vi_t != 0u) {
+          add_const_target(vi_t, static_cast<uint16_t>((-imm) & 0x7FFu));
+          return static_cast<uint16_t>(cur_def | (1u << vi_t));
+        }
+        return static_cast<uint16_t>(cur_def & ~(1u << vi_t));
+      }
+      case 0x04u:  // ILW
+      case 0x1Cu:  // FCGET
+        return static_cast<uint16_t>(cur_def & ~(1u << vi_t));
+      case 0x10u:  // FCEQ
+      case 0x12u:  // FCAND
+      case 0x13u:  // FCOR
+        return static_cast<uint16_t>(cur_def & ~(1u << 1u));
+      case 0x40u: {
+        const uint8_t direct = static_cast<uint8_t>(lo & 0x3Fu);
+        if (direct == 0x30u || direct == 0x31u || direct == 0x34u ||
+            direct == 0x35u) {
+          return static_cast<uint16_t>(cur_def & ~(1u << vi_d));
+        }
+        if (direct == 0x32u) {  // IADDI
+          const int32_t imm5 =
+              static_cast<int32_t>((lo >> 6) & 0x1Fu) << 27 >> 27;
+          if (vi_s == 0u && vi_t != 0u) {
+            add_const_target(vi_t, static_cast<uint16_t>(imm5 & 0x7FF));
+            return static_cast<uint16_t>(cur_def | (1u << vi_t));
+          }
+          return static_cast<uint16_t>(cur_def & ~(1u << vi_t));
+        }
+        if (direct >= 0x3Cu) {
+          const uint8_t sp =
+              static_cast<uint8_t>((lo & 3u) | ((lo >> 4) & 0x7Cu));
+          if (sp == 0x34u || sp == 0x36u) {  // LQI / LQD
+            return static_cast<uint16_t>(cur_def & ~(1u << vi_s));
+          }
+          if (sp == 0x35u || sp == 0x37u || sp == 0x3Cu || sp == 0x3Eu ||
+              sp == 0x68u || sp == 0x69u) {  // SQI/SQD/MTIR/ILWR/XTOP/XITOP
+            return static_cast<uint16_t>(cur_def & ~(1u << vi_t));
+          }
+        }
+        return cur_def;
+      }
+      default:
+        (void)s;
+        return cur_def;
+    }
+  };
+
+  push_slot(entry_slot, 0x0001u);
+  while (q_head < q_tail && !reads_flags) {
     const uint32_t s = queue[q_head++];
     uint64_t raw = 0u;
     std::memcpy(&raw, vu_code + s * 8u, 8u);
@@ -1039,17 +1439,47 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
     const uint32_t next_s = (s + 1u < pair_count) ? (s + 1u) : 0u;
     const uint32_t after_delay_s =
         (next_s + 1u < pair_count) ? (next_s + 1u) : 0u;
+    uint16_t out_def = def_mask[s];
 
     if (!i_bit) {
       const uint32_t lo = static_cast<uint32_t>(raw);
       const uint32_t op_hi = (lo >> 25) & 0x7Fu;
-      if (op_hi >= 0x14u && op_hi <= 0x1Bu) {
-        reads_flags = true;
+      if (is_flag_read_op(op_hi)) {
+        note_reject("flag_op", s, lo);
         break;
       }
-      if (op_hi == 0x24u || op_hi == 0x25u) {  // JR / JALR: unknown target
-        reads_flags = true;
-        break;
+      if (op_hi == 0x24u || op_hi == 0x25u) {  // JR / JALR
+        const uint8_t vi_s = vu_vis(lo);
+        const uint8_t vi_t = vu_vit(lo);
+        if ((out_def & static_cast<uint16_t>(1u << vi_s)) == 0u ||
+            (tainted_mask & static_cast<uint16_t>(1u << vi_s)) != 0u) {
+          note_reject("jr_undef", s, lo);
+          break;
+        }
+        jr_used_mask |= static_cast<uint16_t>(1u << vi_s);
+        // Apply delay slot's VI effect conservatively before propagating to
+        // jump target(s), and inspect delay slot for flag reads.
+        uint16_t post_delay_def = out_def;
+        if (op_hi == 0x25u && vi_t != 0u) {  // JALR writes return addr to vi_t
+          add_const_target(vi_t, static_cast<uint16_t>(after_delay_s & 0x7FFu));
+          post_delay_def |= static_cast<uint16_t>(1u << vi_t);
+        }
+        uint64_t delay_raw = 0u;
+        std::memcpy(&delay_raw, vu_code + next_s * 8u, 8u);
+        if ((delay_raw >> 63) == 0u) {
+          const uint32_t dlo = static_cast<uint32_t>(delay_raw);
+          const uint32_t dop_hi = (dlo >> 25) & 0x7Fu;
+          if (is_flag_read_op(dop_hi)) {
+            reads_flags = true;
+            break;
+          }
+          post_delay_def = apply_lower_vi_effect(next_s, dlo, post_delay_def);
+        }
+        if (reads_flags) break;
+        for (uint8_t i = 0u; i < known_count[vi_s]; ++i) {
+          push_slot(known_targets[vi_s][i], post_delay_def);
+        }
+        continue;
       }
       const bool is_branch =
           op_hi == 0x20u || op_hi == 0x21u || op_hi == 0x28u ||
@@ -1058,16 +1488,39 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
         const int32_t imm = vu_imm11(lo);
         const uint32_t target_pc =
             ((s * 8u) + 8u + static_cast<uint32_t>(imm * 8)) & 0x3FFFu;
-        if (target_pc + 8u <= code_size) {
-          push_slot(target_pc >> 3);
+        uint16_t post_delay_def = out_def;
+        if (op_hi == 0x21u) {  // BAL writes return slot to vi_t
+          const uint8_t vi_t = vu_vit(lo);
+          if (vi_t != 0u) {
+            add_const_target(vi_t,
+                             static_cast<uint16_t>(after_delay_s & 0x7FFu));
+            post_delay_def |= static_cast<uint16_t>(1u << vi_t);
+          }
         }
-        // Delay slot executes on both taken and not-taken paths.
-        push_slot(next_s);
-        if (!e_bit && op_hi != 0x20u) {  // Not unconditional B
-          push_slot(after_delay_s);
+        // Inspect delay slot directly (delay slot executes on both paths).
+        uint64_t delay_raw = 0u;
+        std::memcpy(&delay_raw, vu_code + next_s * 8u, 8u);
+        if ((delay_raw >> 63) == 0u) {
+          const uint32_t dlo = static_cast<uint32_t>(delay_raw);
+          const uint32_t dop_hi = (dlo >> 25) & 0x7Fu;
+          if (is_flag_read_op(dop_hi) || dop_hi == 0x24u || dop_hi == 0x25u) {
+            reads_flags = true;
+            break;
+          }
+          post_delay_def = apply_lower_vi_effect(next_s, dlo, post_delay_def);
+        }
+        if (reads_flags) break;
+        if (target_pc + 8u <= code_size) {
+          push_slot(target_pc >> 3, post_delay_def);
+        }
+        if (!e_bit && op_hi != 0x20u && op_hi != 0x21u) {
+          push_slot(after_delay_s, post_delay_def);
         }
         continue;
       }
+
+      out_def = apply_lower_vi_effect(s, lo, out_def);
+      if (reads_flags) break;
     }
 
     if (e_bit) {
@@ -1077,7 +1530,7 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
       if ((delay_raw >> 63) == 0u) {
         const uint32_t dlo = static_cast<uint32_t>(delay_raw);
         const uint32_t dop_hi = (dlo >> 25) & 0x7Fu;
-        if (dop_hi >= 0x14u && dop_hi <= 0x1Bu) {
+        if (is_flag_read_op(dop_hi)) {
           reads_flags = true;
           break;
         }
@@ -1085,11 +1538,26 @@ void FastVU1Interpreter::scan_code_flag_usage(const uint8_t* vu_code,
       continue;
     }
 
-    push_slot(next_s);
+    push_slot(next_s, out_def);
   }
 
   m_entry_flag_state[entry_slot] = reads_flags ? 2u : 1u;
-  m_code_reads_mac_or_status = reads_flags;
+  if (reads_flags && !m_global_code_reads_status) {
+    m_code_reads_mac_or_status = false;
+    m_mac_only_mode = true;
+  } else {
+    m_code_reads_mac_or_status = reads_flags;
+  }
+  if (reads_flags && m_perf_log) {
+    static uint32_t s_logCount = 0u;
+    if (s_logCount < 16u) {
+      ++s_logCount;
+      std::fprintf(stderr,
+                   "[vu1-flag] entry=0x%x reason=%s at=0x%x op=0x%08x\n",
+                   entry_slot * 8u, reject_reason ? reject_reason : "other",
+                   reject_pc, reject_op);
+    }
+  }
 }
 
 template <bool TrackFlags>
@@ -1192,7 +1660,7 @@ void FastVU1Interpreter::exec_upper_impl(uint32_t instr) {
           _mm_mul_ps(_mm_loadu_ps(raw_vs), _mm_set1_ps(*rhs_ptr));
       const __m128 ac = _mm_loadu_ps(raw_acc);
       const __m128 res = subtract ? _mm_sub_ps(ac, prod) : _mm_add_ps(ac, prod);
-      if (__builtin_expect(!sse_has_active_inf(res, dest), 1)) {
+      if (__builtin_expect(!sse_has_active_madd_overflow(prod, res, dest), 1)) {
         sse_store_dest(dst, res, dest);
         return;
       }
@@ -1220,6 +1688,7 @@ void FastVU1Interpreter::exec_upper_impl(uint32_t instr) {
       const __m128 a = _mm_loadu_ps(raw_vs);
       const __m128 b = _mm_loadu_ps(raw_vt);
       __m128 res;
+      __m128 prod = _mm_setzero_ps();
       if (kind == 0) {
         res = _mm_add_ps(a, b);
       } else if (kind == 1) {
@@ -1227,11 +1696,14 @@ void FastVU1Interpreter::exec_upper_impl(uint32_t instr) {
       } else if (kind == 2) {
         res = _mm_mul_ps(a, b);
       } else {
-        const __m128 prod = _mm_mul_ps(a, b);
+        prod = _mm_mul_ps(a, b);
         const __m128 ac = _mm_loadu_ps(raw_acc);
         res = (kind == 4) ? _mm_sub_ps(ac, prod) : _mm_add_ps(ac, prod);
       }
-      if (__builtin_expect(!sse_has_active_inf(res, dest), 1)) {
+      const bool bad = (kind <= 2)
+                           ? sse_has_active_inf(res, dest)
+                           : sse_has_active_madd_overflow(prod, res, dest);
+      if (__builtin_expect(!bad, 1)) {
         sse_store_dest(dst, res, dest);
         return;
       }
@@ -1434,10 +1906,10 @@ void FastVU1Interpreter::exec_upper_impl(uint32_t instr) {
           if constexpr (TrackFlags) {
             flags[c] = fmac_madd_lane(res[c], extra_sticky, ac, a, b, true);
           } else {
-            clamp_fmac_value_only(res[c], [&]() {
-              return static_cast<long double>(ac) -
-                     static_cast<long double>(a) * static_cast<long double>(b);
-            });
+            const long double exact =
+                static_cast<long double>(ac) -
+                static_cast<long double>(a) * static_cast<long double>(b);
+            (void)normalize_fmac_exact(res[c], exact);
           }
         }
       }
@@ -2689,11 +3161,34 @@ void FastVU1Interpreter::jit_upper_slow(FastVU1Interpreter* self,
 
 void FastVU1Interpreter::jit_clip(FastVU1Interpreter* self, uint32_t raw_upper,
                                   uint64_t cycle) {
+  if (self->m_perf_log) ++self->m_perf.clip_calls;
   self->m_cycle = cycle;
-  if (cycle >= self->m_next_commit_cycle) {
+  if (__builtin_expect(cycle >= self->m_next_commit_cycle, 0)) {
     self->commit_ready_pipelines();
   }
-  self->exec_upper_impl<false>(raw_upper);
+  const float* raw_vs = self->m_state.vf[vu_fs(raw_upper)];
+  const float* raw_vt = self->m_state.vf[vu_ft(raw_upper)];
+  uint32_t w_bits = 0u;
+  std::memcpy(&w_bits, &raw_vt[3], sizeof(w_bits));
+  const int32_t limit = (w_bits & 0x7F800000u) != 0u
+                            ? static_cast<int32_t>(w_bits & 0x7FFFFFFFu)
+                            : 0x007FFFFF;
+  auto exceeds = [limit](float value, uint32_t sign_mask) -> bool {
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &value, sizeof(bits));
+    bits ^= sign_mask;
+    int32_t ordered = 0;
+    std::memcpy(&ordered, &bits, sizeof(ordered));
+    return ordered > limit;
+  };
+  uint32_t flags = 0u;
+  if (exceeds(raw_vs[0], 0x00000000u)) flags |= 0x01u;
+  if (exceeds(raw_vs[0], 0x80000000u)) flags |= 0x02u;
+  if (exceeds(raw_vs[1], 0x00000000u)) flags |= 0x04u;
+  if (exceeds(raw_vs[1], 0x80000000u)) flags |= 0x08u;
+  if (exceeds(raw_vs[2], 0x00000000u)) flags |= 0x10u;
+  if (exceeds(raw_vs[2], 0x80000000u)) flags |= 0x20u;
+  self->queue_clip(flags);
 }
 
 uint64_t FastVU1Interpreter::jit_div(FastVU1Interpreter* self,
@@ -2771,9 +3266,89 @@ uint64_t FastVU1Interpreter::jit_stall_efu(FastVU1Interpreter* self,
   return cycle;
 }
 
+uint64_t FastVU1Interpreter::jit_efu(FastVU1Interpreter* self,
+                                     uint32_t raw_lower, uint64_t cycle) {
+  if (self->m_perf_log) ++self->m_perf.efu_calls;
+  if (self->m_efu_resource_ready > cycle) {
+    cycle = self->m_efu_resource_ready;
+  }
+  self->m_cycle = cycle;
+  if (__builtin_expect(cycle >= self->m_next_commit_cycle, 0)) {
+    self->commit_ready_pipelines();
+  }
+  const uint8_t funct2 = static_cast<uint8_t>((raw_lower & 0x3u) |
+                                              ((raw_lower >> 4) & 0x7Cu));
+  const float* vs = self->m_state.vf[vu_fs(raw_lower)];
+  switch (funct2) {
+    case 0x70: {
+      const float x = normalize_operand(vs[0]);
+      const float y = normalize_operand(vs[1]);
+      const float z = normalize_operand(vs[2]);
+      self->queue_p(x * x + y * y + z * z, 11u);
+      return cycle;
+    }
+    case 0x71: {
+      const float x = normalize_operand(vs[0]);
+      const float y = normalize_operand(vs[1]);
+      const float z = normalize_operand(vs[2]);
+      const float sum = x * x + y * y + z * z;
+      self->queue_p(sum != 0.0f ? 1.0f / sum : sum, 18u);
+      return cycle;
+    }
+    case 0x72: {
+      const float x = normalize_operand(vs[0]);
+      const float y = normalize_operand(vs[1]);
+      const float z = normalize_operand(vs[2]);
+      self->queue_p(std::sqrt(x * x + y * y + z * z), 18u);
+      return cycle;
+    }
+    case 0x73: {
+      const float x = normalize_operand(vs[0]);
+      const float y = normalize_operand(vs[1]);
+      const float z = normalize_operand(vs[2]);
+      const float len = std::sqrt(x * x + y * y + z * z);
+      self->queue_p(len != 0.0f ? 1.0f / len : len, 24u);
+      return cycle;
+    }
+    case 0x76: {
+      const float sum = normalize_operand(vs[0]) + normalize_operand(vs[1]) +
+                        normalize_operand(vs[2]) + normalize_operand(vs[3]);
+      self->queue_p(sum, 12u);
+      return cycle;
+    }
+    case 0x78: {
+      const uint32_t comp = (raw_lower >> 21) & 3u;
+      const float v = normalize_operand(vs[comp]);
+      self->queue_p(v >= 0.0f ? std::sqrt(v) : v, 12u);
+      return cycle;
+    }
+    case 0x79: {
+      const uint32_t comp = (raw_lower >> 21) & 3u;
+      float r = normalize_operand(vs[comp]);
+      if (r >= 0.0f) {
+        r = std::sqrt(r);
+        if (r != 0.0f) r = 1.0f / r;
+      }
+      self->queue_p(r, 18u);
+      return cycle;
+    }
+    case 0x7A: {
+      const uint32_t comp = (raw_lower >> 21) & 3u;
+      const float v = normalize_operand(vs[comp]);
+      self->queue_p(v != 0.0f ? 1.0f / v : v, 12u);
+      return cycle;
+    }
+    default:
+      self->exec_lower(raw_lower, self->m_active_vu_data,
+                       self->m_active_vu_data_size);
+      return cycle;
+  }
+}
+
 uint64_t FastVU1Interpreter::jit_lower_slow(FastVU1Interpreter* self,
                                             uint32_t raw_lower,
                                             uint64_t cycle) {
+  if (self->m_perf_log) ++self->m_perf.lower_slow_calls;
   // Handle FDIV/EFU resource stalls.
   const uint8_t op_hi = static_cast<uint8_t>((raw_lower >> 25) & 0x7Fu);
   if (op_hi == 0x40u && (raw_lower & 0x3Cu) == 0x3Cu) {
@@ -2804,8 +3379,28 @@ uint64_t FastVU1Interpreter::jit_lower_slow(FastVU1Interpreter* self,
   if (cycle >= self->m_next_commit_cycle) {
     self->commit_ready_pipelines();
   }
+  bool restore_xgkick = false;
+  if (__builtin_expect(self->m_xgkick.active, 0)) {
+    self->sync_xgkick_to(cycle);
+    if (self->m_xgkick.active) {
+      restore_xgkick = true;
+      self->m_xgkick.active = false;
+    }
+  }
   self->exec_lower(raw_lower, self->m_active_vu_data,
                    self->m_active_vu_data_size);
+  if (__builtin_expect(restore_xgkick, 0)) {
+    self->m_xgkick.active = true;
+    const uint32_t size_mask = self->m_active_vu_data_size - 1u;
+    const uint32_t copied = self->m_xgkick.copied_bytes;
+    if (self->m_xgkick.total_bytes != 0u &&
+        copied < self->m_xgkick.total_bytes) {
+      self->m_xgkick.guard_start =
+          (self->m_xgkick.source_address + copied) & size_mask;
+      self->m_xgkick.guard_len = std::min(self->m_xgkick.total_bytes - copied,
+                                          self->m_active_vu_data_size);
+    }
+  }
   self->m_state.vf[0][0] = 0.0f;
   self->m_state.vf[0][1] = 0.0f;
   self->m_state.vf[0][2] = 0.0f;
@@ -2831,6 +3426,28 @@ void FastVU1Interpreter::jit_xgkick(FastVU1Interpreter* self,
   self->start_xgkick(qword_address);
 }
 
+void FastVU1Interpreter::jit_sync_xgkick(FastVU1Interpreter* self,
+                                         uint64_t cycle) {
+  if (self->m_perf_log) ++self->m_perf.xgkick_syncs;
+  self->sync_xgkick_to(cycle);
+  if (!self->m_xgkick.active) {
+    self->m_xgkick.guard_len = 0u;
+    return;
+  }
+  // Shrink the guard window to only the bytes that have NOT been copied yet,
+  // instead of widening guard_len to all 16 KiB (which forced every subsequent
+  // SQ/SQI in the packet to call back into C++).
+  const uint32_t size_mask = self->m_active_vu_data_size - 1u;
+  const uint32_t copied = self->m_xgkick.copied_bytes;
+  if (self->m_xgkick.total_bytes != 0u &&
+      copied < self->m_xgkick.total_bytes) {
+    self->m_xgkick.guard_start =
+        (self->m_xgkick.source_address + copied) & size_mask;
+    self->m_xgkick.guard_len = std::min(self->m_xgkick.total_bytes - copied,
+                                        self->m_active_vu_data_size);
+  }
+}
+
 void FastVU1Interpreter::jit_record_branch_vi(FastVU1Interpreter* self,
                                               uint8_t reg, int32_t old_val) {
   self->record_vi_write_for_branch(reg, old_val);
@@ -2846,6 +3463,14 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
 
   scan_code_flag_usage(vu_code, code_size, memory);
   const bool no_flags = !m_code_reads_mac_or_status;
+  if (m_perf_log) {
+    ++m_perf.calls;
+    if (!no_flags) {
+      ++m_perf.flag_fallback_calls;
+      m_perf.top_flag_pc = m_state.pc;
+      ++m_perf.top_flag_count;
+    }
+  }
   DecodedPair* const cache = m_decoded_cache.data();
   const bool use_cache = (code_size <= kMaxDecodedPairs * 8u);
   const bool jit_ok = no_flags && m_jit != nullptr && m_jit->available() &&
@@ -2880,10 +3505,32 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
     if (__builtin_expect(pc + 8u > code_size, 0)) break;
 
     if (__builtin_expect(jit_ok && !m_state.branchPending && !m_state.ebit &&
-                             !m_state.haltAfterDelaySlot,
+                             !m_state.haltAfterDelaySlot &&
+                             (!m_mac_only_mode ||
+                              !m_mac_live[pc >> 3]),
                          1)) {
       const VU1BlockJit::CompiledBlock* blk =
           m_jit->fast_get_or_compile(pc, vu_code, code_size, jit_gen);
+      if (__builtin_expect(m_mac_only_mode && blk != nullptr, 0)) {
+        // Ensure a JIT block never executes across a MAC-live slot.
+        const uint32_t s0 = blk->start_pc >> 3;
+        const uint32_t s_end = s0 + (blk->byte_len >> 3);
+        for (uint32_t s = s0; s < s_end && s < kMaxDecodedPairs; ++s) {
+          if (m_mac_live[s]) {
+            blk = nullptr;
+            break;
+          }
+        }
+        // Do not chain out directly into a MAC-live target.
+        if (blk != nullptr &&
+            (((blk->fallthrough_pc >> 3) < kMaxDecodedPairs &&
+              m_mac_live[blk->fallthrough_pc >> 3]) ||
+             (blk->ends_with_branch &&
+              (blk->branch_target_pc >> 3) < kMaxDecodedPairs &&
+              m_mac_live[blk->branch_target_pc >> 3]))) {
+          pending_chain_from = nullptr;
+        }
+      }
       if (__builtin_expect(pending_chain_from != nullptr, 0)) {
         if (pc == pending_chain_to_pc && blk != nullptr) {
           m_jit->try_chain(pending_chain_from, pc, blk, jit_gen);
@@ -2891,8 +3538,8 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
         pending_chain_from = nullptr;
       }
       const bool xgkick_safe =
-          !m_xgkick.active || (blk != nullptr && !blk->writes_vu_data &&
-                               !blk->ends_with_xgkick && m_store_mask == 0u);
+          !m_xgkick.active ||
+          (blk != nullptr && !blk->ends_with_xgkick && m_store_mask == 0u);
       if (__builtin_expect(
               blk != nullptr && xgkick_safe &&
                   (!m_vi_branch_backup_valid || !blk->starts_with_branch),
@@ -2980,22 +3627,18 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
         if (__builtin_expect(!entry_hazard, 1)) {
           m_vi_branch_backup_valid = false;
           m_last_jit_block = blk;
-          const bool pre_xgkick_active = m_xgkick.active;
+          if (m_perf_log) ++m_perf.jit_entries;
           const uint64_t pre_cycle = m_cycle;
           m_cycle = blk->fn(this, &m_state, vu_data, data_mask, pre_cycle,
                             budget_end);
           const VU1BlockJit::CompiledBlock* exited_blk =
               static_cast<const VU1BlockJit::CompiledBlock*>(m_last_jit_block);
           if (__builtin_expect(m_xgkick.active, 0)) {
-            if (exited_blk->ends_with_xgkick) {
-              progress_xgkick_cycles(1u);
-            } else if (m_cycle > pre_cycle) {
-              progress_xgkick_cycles(m_cycle - pre_cycle);
-            }
+            sync_xgkick_to(m_cycle);
           }
           if (__builtin_expect(
-                  !pre_xgkick_active && exited_blk->can_chain_out &&
-                      !m_xgkick.active && !m_vi_branch_backup_valid &&
+                  exited_blk->can_chain_out && !m_vi_branch_backup_valid &&
+                      !m_mac_only_mode &&
                       jit_gen != UINT64_MAX && m_cycle < budget_end &&
                       m_cycle < m_next_commit_cycle,
                   0)) {
@@ -3032,6 +3675,7 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
       pending_chain_from = nullptr;
     }
 
+    if (m_perf_log) ++m_perf.interp_steps;
     uint64_t raw = 0u;
     std::memcpy(&raw, vu_code + pc, 8u);
 
@@ -3098,9 +3742,12 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
       }
     }
 
+    const bool track_flags_now =
+        !no_flags || (m_mac_only_mode && (pc >> 3) < kMaxDecodedPairs &&
+                      m_mac_live[pc >> 3]);
     if (__builtin_expect(decoded.ctrl_flags == 0u, 1)) {
       if (!decoded.upper_is_nop) {
-        if (__builtin_expect(no_flags, 1)) {
+        if (__builtin_expect(!track_flags_now, 1)) {
           exec_upper_impl<false>(decoded.upper);
         } else {
           exec_upper_impl<true>(decoded.upper);
@@ -3123,7 +3770,7 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
 
       if (decoded.i_bit) {
         if (!decoded.upper_is_nop) {
-          if (__builtin_expect(no_flags, 1))
+          if (__builtin_expect(!track_flags_now, 1))
             exec_upper_impl<false>(decoded.upper);
           else
             exec_upper_impl<true>(decoded.upper);
@@ -3137,7 +3784,7 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
         float upper_vf[4];
         std::memcpy(old_vf, m_state.vf[shadow], 16u);
         if (!decoded.upper_is_nop) {
-          if (__builtin_expect(no_flags, 1))
+          if (__builtin_expect(!track_flags_now, 1))
             exec_upper_impl<false>(decoded.upper);
           else
             exec_upper_impl<true>(decoded.upper);
@@ -3148,7 +3795,7 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
         std::memcpy(m_state.vf[shadow], upper_vf, 16u);
       } else {
         if (!decoded.upper_is_nop) {
-          if (__builtin_expect(no_flags, 1))
+          if (__builtin_expect(!track_flags_now, 1))
             exec_upper_impl<false>(decoded.upper);
           else
             exec_upper_impl<true>(decoded.upper);
@@ -3269,7 +3916,10 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
     ++m_cycle;
     if (__builtin_expect(m_cycle >= m_next_commit_cycle, 0))
       commit_ready_pipelines();
-    if (__builtin_expect(m_xgkick.active, 0)) progress_xgkick();
+    if (__builtin_expect(m_xgkick.active, 0)) {
+      m_xgkick.synced_cycle = m_cycle;
+      progress_xgkick();
+    }
     if (__builtin_expect(program_ended, 0)) break;
   }
 

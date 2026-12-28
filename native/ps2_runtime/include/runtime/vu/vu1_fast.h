@@ -67,8 +67,12 @@ class FastVU1Interpreter {
     LowerSq,
     LowerLqi,
     LowerSqi,
+    LowerLqd,
+    LowerSqd,
     LowerIlw,
     LowerIsw,
+    LowerIlwr,
+    LowerIswr,
     LowerIaddiu,
     LowerIsubiu,
     LowerIadd,
@@ -80,6 +84,10 @@ class FastVU1Interpreter {
     LowerMr32,
     LowerMtir,
     LowerMfir,
+    LowerMfp,
+    LowerFceq,
+    LowerFcand,
+    LowerFcor,
     LowerFcget,
     LowerB,
     LowerBal,
@@ -161,13 +169,35 @@ class FastVU1Interpreter {
   static uint64_t jit_waitq(FastVU1Interpreter* self, uint64_t cycle);
   static uint64_t jit_waitp(FastVU1Interpreter* self, uint64_t cycle);
   static uint64_t jit_stall_efu(FastVU1Interpreter* self, uint64_t cycle);
+  static uint64_t jit_efu(FastVU1Interpreter* self, uint32_t raw_lower,
+                          uint64_t cycle);
   static uint64_t jit_lower_slow(FastVU1Interpreter* self, uint32_t raw_lower,
                                  uint64_t cycle);
   static void jit_commit_if_ready(FastVU1Interpreter* self, uint64_t cycle);
   static void jit_xgkick(FastVU1Interpreter* self, uint32_t qword_address,
                          uint64_t cycle);
+  static void jit_sync_xgkick(FastVU1Interpreter* self, uint64_t cycle);
   static void jit_record_branch_vi(FastVU1Interpreter* self, uint8_t reg,
                                    int32_t old_val);
+
+  struct PerfStats {
+    uint64_t calls = 0;
+    uint64_t flag_fallback_calls = 0;
+    uint64_t jit_entries = 0;
+    uint64_t interp_steps = 0;
+    uint64_t xgkick_syncs = 0;
+    uint64_t xgkick_ns = 0;
+    uint64_t efu_calls = 0;
+    uint64_t clip_calls = 0;
+    uint64_t lower_slow_calls = 0;
+    uint32_t top_flag_pc = 0;
+    uint64_t top_flag_count = 0;
+  };
+  PerfStats take_perf_stats() {
+    PerfStats out = m_perf;
+    m_perf = {};
+    return out;
+  }
 
  private:
   static constexpr uint8_t kCtrlIBit = 1u << 0;
@@ -213,7 +243,10 @@ class FastVU1Interpreter {
     uint32_t copied_bytes = 0;
     uint32_t current_tag_end = 0;
     uint32_t cycle_credit = 0;
+    uint32_t guard_start = 0;
+    uint32_t guard_len = 0;
     uint64_t issue_cycle = 0;
+    uint64_t synced_cycle = 0;
     bool active = false;
     bool current_tag_eop = false;
 
@@ -223,7 +256,10 @@ class FastVU1Interpreter {
       copied_bytes = 0;
       current_tag_end = 0;
       cycle_credit = 0;
+      guard_start = 0;
+      guard_len = 0;
       issue_cycle = 0;
+      synced_cycle = 0;
       active = false;
       current_tag_eop = false;
     }
@@ -241,8 +277,11 @@ class FastVU1Interpreter {
   uint32_t m_scanned_code_size = 0;
   uint64_t m_scanned_generation = UINT64_MAX;
   bool m_global_code_reads_mac_or_status = true;
+  bool m_global_code_reads_status = true;
   bool m_code_reads_mac_or_status = true;
+  bool m_mac_only_mode = false;
   std::array<uint8_t, kMaxDecodedPairs> m_entry_flag_state{};
+  std::array<uint8_t, kMaxDecodedPairs> m_mac_live{};
 
   std::array<FlagPipelineEntry, kMaxFlagEntries> m_flag_pipeline{};
   ScalarPipelineEntry m_fdiv{};
@@ -278,6 +317,8 @@ class FastVU1Interpreter {
   bool m_stop_requested = false;
   bool m_pending_halt_d = false;
   bool m_pending_halt_t = false;
+  bool m_perf_log = false;
+  PerfStats m_perf{};
 
   void run(uint8_t* vu_code, uint32_t code_size, uint8_t* vu_data,
            uint32_t data_size, GS& gs, PS2Memory* memory, uint32_t max_cycles);
@@ -310,6 +351,8 @@ class FastVU1Interpreter {
   void flush_pipelines();
   void progress_xgkick();
   void progress_xgkick_cycles(uint64_t cycles);
+  void sync_xgkick_to(uint64_t target_cycle);
+  uint64_t xgkick_cycles_for_current_tag() const;
   void finish_xgkick();
   uint64_t calculate_pair_ready_cycle(const DecodedPair& decoded) const;
   void mark_pair_writes(const DecodedPair& decoded);
