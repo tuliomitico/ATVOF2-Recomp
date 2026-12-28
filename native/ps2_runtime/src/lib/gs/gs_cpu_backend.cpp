@@ -3027,7 +3027,9 @@ GSCpuBackend::PixelPipeline GSCpuBackend::MakePixelPipeline(const GSDrawState &s
     pipe.fpsm = ctx.frame.psm;
     pipe.zbp = GSInternal::framePageBaseToBlock(ctx.zbuf.zbp);
     pipe.zpsm = ctx.zbuf.psm;
-    pipe.ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
+    // TEST.ZTE (bit 16) = 0 disables depth testing (treated as ALWAYS) on PS2 GS hardware.
+    const bool zteEnabled = ((ctx.test >> 16) & 0x1ull) != 0ull;
+    pipe.ztestMethod = zteEnabled ? static_cast<uint32_t>((ctx.test >> 17) & 3u) : 1u;
     pipe.destinationAlphaTestNeedsRead = ((ctx.test >> 14) & 0x1u) != 0u &&
                                          (pipe.fpsm == GS_PSM_CT32 || pipe.fpsm == GS_PSM_CT16 || pipe.fpsm == GS_PSM_CT16S);
     pipe.framebuffer16 = bitsPerPixel(pipe.fpsm) == 16;
