@@ -14,6 +14,10 @@ ignore-patterns=^\.#
 # Auto-detect available CPU cores.
 jobs=0
 
+# Mirror runtime sys.path.insert for tests/python/test_check_no_drift.py so
+# per-file pylint invocations (e.g. pre-commit) resolve scripts/ imports.
+init-hook=import os, sys; sys.path.insert(0, os.path.abspath("scripts"))
+
 # Pickle collected data for later comparisons.
 persistent=no
 
