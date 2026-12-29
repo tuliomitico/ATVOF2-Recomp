@@ -8,7 +8,10 @@
 #include <limits>
 #include <string>
 
+#include "emulator/core/iop_kernel.h"
+#include "emulator/core/iop_memory.h"
 #include "ps2_runtime.h"
+#include "ps2_runtime/src/lib/ps2_audio_stream.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
@@ -19,9 +22,6 @@
 #include "runtime/gs/gs_vulkan_backend.h"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/iso_lbn_map.h"
-#include "ps2_runtime/src/lib/ps2_audio_stream.h"
-#include "emulator/core/iop_kernel.h"
-#include "emulator/core/iop_memory.h"
 
 namespace {
 
@@ -205,7 +205,7 @@ void test_reverse_vif1_dma_local_to_host() {
 
     mem.writeIORegister(0x10009020u, 1u);        // D1_QWC = 1 (16 bytes)
     mem.writeIORegister(0x10009010u, kDstAddr);  // D1_MADR
-    mem.writeIORegister(0x10009000u, 0x100u);    // D1_CHCR: DIR=0, Normal, STR=1
+    mem.writeIORegister(0x10009000u, 0x100u);  // D1_CHCR: DIR=0, Normal, STR=1
 
     expect_true(!vif1_irq_fired, "reverse VIF1 DMA must not stall on IRQ");
     expect_eq_u32(mem.readIORegister(0x10009000u) & 0x100u, 0u,
@@ -236,11 +236,11 @@ void test_pending_dmac1_delivered_on_enable() {
 
   PS2Runtime runtime;
   std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
-  runtime.registerFunction(
-      kDmacHandlerPc, [](uint8_t*, R5900Context* ctx, PS2Runtime*) {
-        ++handler_calls;
-        ctx->pc = 0u;
-      });
+  runtime.registerFunction(kDmacHandlerPc,
+                           [](uint8_t*, R5900Context* ctx, PS2Runtime*) {
+                             ++handler_calls;
+                             ctx->pc = 0u;
+                           });
 
   R5900Context ctx{};
   ctx.r[4] = _mm_set_epi64x(0, 1);  // cause = 1 (VIF1)
@@ -324,7 +324,8 @@ void test_libc_fseek_sign_extends_negative_offset() {
 }
 
 // Regression test from PS2Recomp #400 (a4dabd4): EE LQ/SQ ignore the low 4 bits
-// of the effective address instead of reading/writing unaligned bytes or throwing.
+// of the effective address instead of reading/writing unaligned bytes or
+// throwing.
 void test_ee_lq_sq_force_16byte_alignment() {
   PS2Memory mem;
   expect_true(mem.initialize(PS2_RAM_SIZE), "PS2Memory::initialize for LQ/SQ");
@@ -332,9 +333,12 @@ void test_ee_lq_sq_force_16byte_alignment() {
   constexpr uint32_t kBase = 0x00120000u;
   constexpr uint32_t kNext = kBase + 16u;
 
-  const __m128i orig_base = _mm_set_epi32(0x11111111, 0x22222222, 0x33333333, 0x44444444);
-  const __m128i orig_next = _mm_set_epi32(0x55555555, 0x66666666, 0x77777777, 0x88888888);
-  const __m128i new_val = _mm_set_epi32(0xAABBCCDD, 0x11223344, 0x55667788, 0x99AABBCC);
+  const __m128i orig_base =
+      _mm_set_epi32(0x11111111, 0x22222222, 0x33333333, 0x44444444);
+  const __m128i orig_next =
+      _mm_set_epi32(0x55555555, 0x66666666, 0x77777777, 0x88888888);
+  const __m128i new_val =
+      _mm_set_epi32(0xAABBCCDD, 0x11223344, 0x55667788, 0x99AABBCC);
 
   auto check_eq128 = [](__m128i a, __m128i b, const char* msg) {
     expect_true(std::memcmp(&a, &b, sizeof(a)) == 0, msg);
@@ -391,8 +395,7 @@ void test_fpu_fcr_reads_and_flags() {
 
   fcr31 = 0u;
   ps2_frsqrt_flags(fcr31, 1.0f, 0.0f);
-  expect_eq_u32(fcr31, PS2_FCR31_D | PS2_FCR31_SD,
-                "RSQRT.S x/0 sets D and SD");
+  expect_eq_u32(fcr31, PS2_FCR31_D | PS2_FCR31_SD, "RSQRT.S x/0 sets D and SD");
   ps2_frsqrt_flags(fcr31, 0.0f, -0.0f);
   expect_eq_u32(fcr31, PS2_FCR31_I | PS2_FCR31_SI | PS2_FCR31_SD,
                 "RSQRT.S 0/-0 sets I/SI and keeps SD");
@@ -447,7 +450,8 @@ void test_gs_zte_zero_disables_depth_test() {
   batch.state.context.scissor.y0 = 0u;
   batch.state.context.scissor.x1 = 63u;
   batch.state.context.scissor.y1 = 63u;
-  batch.state.context.test = 0x1001ull;  // ATE=1, ATST=NEVER, AFAIL=FB_ONLY, ZTE=0, ZTST=NEVER
+  batch.state.context.test =
+      0x1001ull;  // ATE=1, ATST=NEVER, AFAIL=FB_ONLY, ZTE=0, ZTST=NEVER
 
   batch.vertices[0].x = 0.0f;
   batch.vertices[0].y = 0.0f;
@@ -501,7 +505,8 @@ void test_shared_cd_lbn_matches_virtual_iso() {
 }
 
 // Synchronous PCM audio callbacks must honor return 0 (backpressure without
-// dropping bytes) and MPEG Program End (0xB9) must finalize EOF for sceMpegIsEnd.
+// dropping bytes) and MPEG Program End (0xB9) must finalize EOF for
+// sceMpegIsEnd.
 void test_mpeg_sync_audio_backpressure_and_eof() {
   static int s_cb_calls = 0;
   static uint32_t s_seen_type = 0u;
@@ -551,16 +556,36 @@ void test_mpeg_sync_audio_backpressure_and_eof() {
   SET_GPR_U32(&ctx, 8, 0u);
   ps2_stubs::sceMpegAddStrCallback(rdram.data(), &ctx, &runtime);
 
-  // Build minimal PSS: private_stream_1 (0xBD) with 8-byte payload + Program End (0xB9).
+  // Build minimal PSS: private_stream_1 (0xBD) with 8-byte payload + Program
+  // End (0xB9).
   const uint8_t pss[] = {
-      0x00, 0x00, 0x01, 0xBD, 0x00, 0x0B,  // pkt len = 11 (3B PES hdr + 8B payload)
-      0x80, 0x00, 0x00,                    // MPEG-2 PES header, 0 optional bytes
-      0xFF, 0xA0, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44,
-      0x00, 0x00, 0x01, 0xB9,              // Program End
+      0x00,
+      0x00,
+      0x01,
+      0xBD,
+      0x00,
+      0x0B,  // pkt len = 11 (3B PES hdr + 8B
+             // payload)
+      0x80,
+      0x00,
+      0x00,  // MPEG-2 PES header, 0 optional bytes
+      0xFF,
+      0xA0,
+      0x00,
+      0x00,
+      0x11,
+      0x22,
+      0x33,
+      0x44,
+      0x00,
+      0x00,
+      0x01,
+      0xB9,  // Program End
   };
   std::memcpy(rdram.data() + kRingBuf, pss, sizeof(pss));
 
-  // 1st call: callback returns 0 -> demux must stop at packet boundary (0 consumed).
+  // 1st call: callback returns 0 -> demux must stop at packet boundary (0
+  // consumed).
   SET_GPR_U32(&ctx, 4, kMpegObj);
   SET_GPR_U32(&ctx, 5, kRingBuf);
   SET_GPR_U32(&ctx, 6, static_cast<uint32_t>(sizeof(pss)));
@@ -574,7 +599,8 @@ void test_mpeg_sync_audio_backpressure_and_eof() {
   expect_eq_u32(s_seen_len, 8u, "PCM callback receives 8-byte payload");
   expect_eq_u32(s_seen_first, 0xFFu, "PCM callback sees PS2 substream header");
 
-  // 2nd call: callback accepts -> consumes full packet and hits 0xB9 Program End.
+  // 2nd call: callback accepts -> consumes full packet and hits 0xB9 Program
+  // End.
   s_next_ret = 1;
   SET_GPR_U32(&ctx, 4, kMpegObj);
   SET_GPR_U32(&ctx, 5, kRingBuf);
@@ -687,7 +713,8 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
 
     std::vector<uint8_t> t4(32u * 16u / 2u);
     for (size_t i = 0u; i < t4.size(); ++i)
-      t4[i] = static_cast<uint8_t>(((i * 19u) & 0xFu) | (((i * 7u + 3u) & 0xFu) << 4u));
+      t4[i] = static_cast<uint8_t>(((i * 19u) & 0xFu) |
+                                   (((i * 7u + 3u) & 0xFu) << 4u));
     upload_both(832u, 2u, GS_PSM_T4, 0u, 0u, 32u, 16u, t4, 33u);
 
     compare_vram("Host->Local swizzled uploads (CT32/CT24/CT16/T8/T4)");
@@ -804,7 +831,8 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
     gpu->Submit(sprite);
     compare_vram("Textured T8 CLUT bilinear sprite + ABE + FOG + ZTE=0");
 
-    // 4. Overlapping depth-tested + blended triangles (pixel interlock ordering).
+    // 4. Overlapping depth-tested + blended triangles (pixel interlock
+    // ordering).
     GSPrimitiveBatch tri1{};
     tri1.vertexCount = 3u;
     tri1.state.prim.type = GS_PRIM_TRIANGLE;
@@ -896,9 +924,11 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
       date_spr.state.context.zbuf = {4u, GS_PSM_Z24, false};
       date_spr.state.context.scissor = {0u, 63u, 0u, 63u};
       date_spr.state.context.alpha = 0x44ull;
-      // ATE=1, ATST=NEVER, AFAIL=RGB_ONLY (3<<12), DATE=1 (1<<14), DATM=1 (1<<15), ZTE=1, ZTST=ALWAYS (1<<17)
-      date_spr.state.context.test =
-          1ull | (3ull << 12u) | (1ull << 14u) | (1ull << 15u) | (1ull << 16u) | (1ull << 17u);
+      // ATE=1, ATST=NEVER, AFAIL=RGB_ONLY (3<<12), DATE=1 (1<<14), DATM=1
+      // (1<<15), ZTE=1, ZTST=ALWAYS (1<<17)
+      date_spr.state.context.test = 1ull | (3ull << 12u) | (1ull << 14u) |
+                                    (1ull << 15u) | (1ull << 16u) |
+                                    (1ull << 17u);
       date_spr.vertices[0] = {0.0f, 0.0f, 9000.0, 0xAAu, 0xBBu, 0xCCu, 0x20u,
                               1.0f, 0.0f, 0.0f,   0u,    0u,    0u};
       date_spr.vertices[1] = {32.0f, 32.0f, 9000.0, 0xAAu, 0xBBu, 0xCCu, 0x20u,
@@ -906,14 +936,16 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
       cpu.Submit(date_spr);
       gpu->Submit(date_spr);
 
-      // CT16 target write (tests atomic 16-bit VRAM writes for adjacent pixels).
+      // CT16 target write (tests atomic 16-bit VRAM writes for adjacent
+      // pixels).
       GSPrimitiveBatch ct16_spr{};
       ct16_spr.vertexCount = 2u;
       ct16_spr.state.prim.type = GS_PRIM_SPRITE;
       ct16_spr.state.context.frame = {8u, 2u, GS_PSM_CT16, 0u};
       ct16_spr.state.context.zbuf = {12u, GS_PSM_Z16S, false};
       ct16_spr.state.context.scissor = {0u, 63u, 0u, 63u};
-      ct16_spr.state.context.test = (1ull << 16u) | (1ull << 17u);  // ZTST=ALWAYS
+      ct16_spr.state.context.test =
+          (1ull << 16u) | (1ull << 17u);  // ZTST=ALWAYS
       ct16_spr.vertices[0] = {1.0f, 1.0f, 1234.0, 0xF8u, 0x80u, 0x40u, 0x80u,
                               1.0f, 0.0f, 0.0f,   0u,    0u,    0u};
       ct16_spr.vertices[1] = {31.0f, 17.0f, 1234.0, 0xF8u, 0x80u, 0x40u, 0x80u,
@@ -943,7 +975,8 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
     // 6. Present single-CRT and dual-CRT verification.
     GSPresentationRequest req{};
     req.pmode = 1ull;  // CRT1 enabled
-    req.dispfb1 = (0ull) | (2ull << 9u) | (static_cast<uint64_t>(GS_PSM_CT32) << 15u);
+    req.dispfb1 =
+        (0ull) | (2ull << 9u) | (static_cast<uint64_t>(GS_PSM_CT32) << 15u);
     req.display1 = (63ull << 32u) | (63ull << 44u);  // 64x64
     const PresentationFrame p_cpu = cpu.Present(req);
     const PresentationFrame p_gpu = gpu->Present(req);
@@ -966,7 +999,8 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
 
     // Dual-CRT PMODE blending (CRT1 CT32 over CRT2 CT16 with fixed alpha).
     req.pmode = 3ull | (1ull << 5u) | (0x60ull << 8u);  // EN1|EN2|MMOD|ALP=0x60
-    req.dispfb2 = (8ull) | (2ull << 9u) | (static_cast<uint64_t>(GS_PSM_CT16) << 15u);
+    req.dispfb2 =
+        (8ull) | (2ull << 9u) | (static_cast<uint64_t>(GS_PSM_CT16) << 15u);
     req.display2 = (63ull << 32u) | (63ull << 44u);
     const PresentationFrame d_cpu = cpu.Present(req);
     const PresentationFrame d_gpu = gpu->Present(req);
@@ -984,6 +1018,141 @@ void run_gs_gpu_conformance(GSRasterBackend* gpu, const char* backend_name) {
       }
     }
     expect_eq_u32(dual_diffs, 0u, "Present dual-CRT PMODE blend matches CPU");
+
+    // 7. Same-segment hazard regressions (no Flush/TextureFlush between ops).
+    {
+      // Re-initialize both backends to zeroed VRAM so step 4's Z24 diagonal
+      // edge pixel does not carry over into byte-exact comparisons below.
+      std::vector<uint8_t> zero_vram(4u * 1024u * 1024u, 0u);
+      cpu.Initialize(zero_vram.data(), static_cast<uint32_t>(zero_vram.size()));
+      gpu->Initialize(zero_vram.data(),
+                      static_cast<uint32_t>(zero_vram.size()));
+
+      auto clear_both = [&](uint32_t fbp, uint32_t fbw, uint8_t psm,
+                            uint32_t rgba) {
+        GSContext ctx{};
+        ctx.frame = {fbp, fbw, psm, 0u};
+        ctx.scissor = {0u, 63u, 0u, 63u};
+        cpu.ClearFramebuffer(ctx, rgba);
+        gpu->ClearFramebuffer(ctx, rgba);
+      };
+
+      // (a) RAW without TEXFLUSH: draw into fbp=16, then sample it into fbp=0.
+      clear_both(0u, 2u, GS_PSM_CT32, 0xFF102030u);
+      clear_both(16u, 2u, GS_PSM_CT32, 0xFF204060u);
+      GSPrimitiveBatch raw_src{};
+      raw_src.vertexCount = 2u;
+      raw_src.state.prim.type = GS_PRIM_SPRITE;
+      raw_src.state.context.frame = {16u, 2u, GS_PSM_CT32, 0u};
+      raw_src.state.context.zbuf = {20u, GS_PSM_Z24, true};
+      raw_src.state.context.scissor = {0u, 63u, 0u, 63u};
+      raw_src.state.context.test = (1ull << 16u) | (1ull << 17u);
+      raw_src.vertices[0] = {0.0f, 0.0f, 0.0,  0xE0u, 0x30u, 0x50u, 0x80u,
+                             1.0f, 0.0f, 0.0f, 0u,    0u,    0u};
+      raw_src.vertices[1] = {32.0f, 32.0f, 0.0,  0xE0u, 0x30u, 0x50u, 0x80u,
+                             1.0f,  0.0f,  0.0f, 0u,    0u,    0u};
+      GSPrimitiveBatch raw_dst{};
+      raw_dst.vertexCount = 2u;
+      raw_dst.state.prim.type = GS_PRIM_SPRITE;
+      raw_dst.state.prim.tme = true;
+      raw_dst.state.prim.fst = true;
+      raw_dst.state.textureWidth = 64u;
+      raw_dst.state.textureHeight = 64u;
+      raw_dst.state.context.frame = {0u, 2u, GS_PSM_CT32, 0u};
+      raw_dst.state.context.zbuf = {20u, GS_PSM_Z24, true};
+      raw_dst.state.context.scissor = {0u, 63u, 0u, 63u};
+      raw_dst.state.context.test = (1ull << 16u) | (1ull << 17u);
+      raw_dst.state.context.tex0.tbp0 = 16u * 32u;
+      raw_dst.state.context.tex0.tbw = 2u;
+      raw_dst.state.context.tex0.psm = GS_PSM_CT32;
+      raw_dst.state.context.tex0.tcc = 1u;
+      raw_dst.state.context.tex0.tfx = 1u;
+      raw_dst.vertices[0] = {0.0f, 0.0f, 0.0,  0x80u, 0x80u, 0x80u, 0x80u,
+                             1.0f, 0.0f, 0.0f, 0u,    0u,    0u};
+      raw_dst.vertices[1] = {32.0f, 32.0f, 0.0,  0x80u, 0x80u, 0x80u, 0x80u,
+                             1.0f,  0.0f,  0.0f, 512u,  512u,  0u};
+      cpu.Submit(raw_src);
+      cpu.Submit(raw_dst);
+      gpu->Submit(raw_src);
+      gpu->Submit(raw_dst);
+      compare_vram("Same-segment RAW without TEXFLUSH matches CPU");
+
+      // (b) WAR: read texture from fbp=16 (alias of Z-buffer), then write to
+      // fbp=16 as render target in the same segment without Flush.
+      clear_both(0u, 2u, GS_PSM_CT32, 0xFF000000u);
+      clear_both(16u, 2u, GS_PSM_CT32, 0xFF4488CCu);
+      // Flush CPU texture page cache after ClearFramebuffer before this test.
+      cpu.TextureFlush();
+      gpu->TextureFlush();
+      GSPrimitiveBatch war_write{};
+      war_write.vertexCount = 2u;
+      war_write.state.prim.type = GS_PRIM_SPRITE;
+      war_write.state.context.frame = {16u, 2u, GS_PSM_CT32, 0u};
+      war_write.state.context.zbuf = {24u, GS_PSM_Z24, true};
+      war_write.state.context.scissor = {0u, 63u, 0u, 63u};
+      war_write.state.context.test = (1ull << 16u) | (1ull << 17u);
+      war_write.vertices[0] = {0.0f, 0.0f, 0.0,  0x11u, 0x22u, 0x33u, 0x80u,
+                               1.0f, 0.0f, 0.0f, 0u,    0u,    0u};
+      war_write.vertices[1] = {32.0f, 32.0f, 0.0,  0x11u, 0x22u, 0x33u, 0x80u,
+                               1.0f,  0.0f,  0.0f, 0u,    0u,    0u};
+      cpu.Submit(raw_dst);
+      cpu.Submit(war_write);
+      gpu->Submit(raw_dst);
+      gpu->Submit(war_write);
+      compare_vram(
+          "Same-segment WAR texture read then target write matches CPU");
+
+      // (c) Self-aliasing feedback pass with bilinear filter across 2 strips.
+      clear_both(0u, 2u, GS_PSM_CT32, 0xFF1080F0u);
+      GSPrimitiveBatch fb_spr{};
+      fb_spr.vertexCount = 2u;
+      fb_spr.state.prim.type = GS_PRIM_SPRITE;
+      fb_spr.state.prim.tme = true;
+      fb_spr.state.prim.fst = true;
+      fb_spr.state.linearFilter = true;
+      fb_spr.state.textureWidth = 64u;
+      fb_spr.state.textureHeight = 64u;
+      fb_spr.state.context.frame = {0u, 2u, GS_PSM_CT32, 0u};
+      fb_spr.state.context.zbuf = {24u, GS_PSM_Z24, true};
+      fb_spr.state.context.scissor = {0u, 63u, 0u, 63u};
+      fb_spr.state.context.test = (1ull << 16u) | (1ull << 17u);
+      fb_spr.state.context.tex0.tbp0 = 0u;
+      fb_spr.state.context.tex0.tbw = 2u;
+      fb_spr.state.context.tex0.psm = GS_PSM_CT32;
+      fb_spr.state.context.tex0.tcc = 1u;
+      fb_spr.state.context.tex0.tfx = 1u;
+      fb_spr.vertices[0] = {8.0f, 0.0f, 0.0,  0x80u, 0x80u, 0x80u, 0x80u,
+                            1.0f, 0.0f, 0.0f, 0u,    0u,    0u};
+      fb_spr.vertices[1] = {40.0f, 32.0f, 0.0,  0x80u, 0x80u, 0x80u, 0x80u,
+                            1.0f,  0.0f,  0.0f, 512u,  512u,  0u};
+      GSPrimitiveBatch fb_spr2 = fb_spr;
+      fb_spr2.vertices[0].x = 16.0f;
+      fb_spr2.vertices[1].x = 48.0f;
+      cpu.Submit(fb_spr);
+      cpu.Submit(fb_spr2);
+      gpu->Submit(fb_spr);
+      gpu->Submit(fb_spr2);
+      compare_vram("Self-aliasing bilinear feedback strips match CPU");
+
+      // (d) T8 texture with tbw=2 and height=128 (two vertical pages).
+      std::vector<uint8_t> t8_img(128u * 128u);
+      for (uint32_t y = 0u; y < 128u; ++y) {
+        for (uint32_t x = 0u; x < 128u; ++x) {
+          t8_img[y * 128u + x] = static_cast<uint8_t>((x + y) & 0xFFu);
+        }
+      }
+      GSTransferCommand t8_up{};
+      t8_up.direction = 0u;
+      t8_up.bitbltbuf.dbp = 2048u;
+      t8_up.bitbltbuf.dbw = 2u;
+      t8_up.bitbltbuf.dpsm = GS_PSM_T8;
+      t8_up.trxreg = {128u, 128u};
+      cpu.BeginTransfer(t8_up);
+      cpu.UploadImage(t8_img.data(), static_cast<uint32_t>(t8_img.size()));
+      gpu->BeginTransfer(t8_up);
+      gpu->UploadImage(t8_img.data(), static_cast<uint32_t>(t8_img.size()));
+      compare_vram("T8 tbw=2 height=128 upload matches CPU");
+    }
   }
 }
 #endif
@@ -1059,7 +1228,8 @@ void test_spu2_frame_ring_wsola_half_and_full_speed() {
             consecutiveZero = 0u;
           }
           if (havePrev) {
-            const size_t diff = static_cast<size_t>(std::abs(int(s) - int(prev)));
+            const size_t diff =
+                static_cast<size_t>(std::abs(int(s) - int(prev)));
             if (diff > maxStep) maxStep = diff;
           }
           prev = s;
