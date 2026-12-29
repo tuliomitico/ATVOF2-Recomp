@@ -95,6 +95,18 @@ cmake --build build
 
 ## Architecture & Runtime Gotchas
 
+- **Principles**
+  - Clean Architecture, SOLID (SRP, OCP, LSP, ISP, DIP), Separation of Concerns (SOC), TDD, DRY, YAGNI, KISS, Composition Over Inheritance, Small Commits
+
+- **Design Patterns**
+  - Dirty Flag
+  - Command Buffer (Batching)
+  - Arena Allocator / Object Pool
+  - Double / Ring Buffer
+  - Flyweight (Resource/State cache)
+  - Data Locality (Flat Arrays / SoA)
+  - Dispatch Tables (Jump Tables / Static Polymorphism)
+
 - **Two runtime layers share `atv2_generated`**:
   - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with GPU GS backend fallback chain **Vulkan 1.3 `GSVulkanBackend` -> OpenGL 4.2 Core `GSOpenGLBackend` -> CPU `FastAsyncGSBackend`**, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, WSOLA SPU2 audio resampling, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.

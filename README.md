@@ -3,14 +3,10 @@
 A native C++20 static recompilation of the PlayStation 2 game **ATV Offroad
 Fury 2 (USA, v2.00)** (`SCUS-97211`).The game's own code is translated ahead of time into C++ and compiled to native machine code; the PS2 hardware it talks to is reproduced in software, and graphics run on **Vulkan**. Nothing generates code while the game runs.
 
-
-
 > [!IMPORTANT]
 > **You need your own original copy of the game.** ATVOF2-Recomp does not include or distribute ATV Offroad Fury 2. We only
 > distribute the natively recompiled system that runs the game. To play, make a disc image of your own
 > **ATV Offroad Fury 2 (USA, v2.00, SCUS-97211)** disc as a plain `.iso`.
-
-
 
 ## Current Progress & Parity Status
 
@@ -22,8 +18,6 @@ Fury 2 (USA, v2.00)** (`SCUS-97211`).The game's own code is translated ahead of 
 - **60 FPS Menu Shell & VU1/GS Acceleration**: Cycle- and bit-exact `FastVU1Interpreter` + SSE4.1 `VU1BlockJit` (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`) with direct block tail-chaining and active-XGKICK batching owned by `PS2Runtime` (`PS2X_VU1_FAST=0` falls back to reference `VU1Interpreter`), paired with `FastAsyncGSBackend` (`native/ps2_runtime/src/lib/gs/gs_fast_async_backend.cpp`, instantiated directly in `PS2Runtime::run()`) adding lazy 512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking, degenerate/offscreen primitive culling, scanline-hoisted `PSMCT32`/`PSMT8`/`PSMT4` uploads, and GS/VIF1/VU1 fast paths — raising Main Menu, Single Player, Race Prep, and ATV & Rider Select from `4.2–4.8 FPS` to `59.6–60.0 FPS` (`0` audio underruns, `0` black frames).
 - **3D Camera FOV & R5900 `double` `libm` ABI Fix**: Un-stubbed double-precision newlib functions `cos@0x003684D0`, `fabs@0x003685F8`, `floor@0x00368650`, and `sin@0x00368D18` in `recomp/atv2_scus_972_11.toml` and fixed `ps2_stubs::{sin,cos,floor,fabs}` in `native/ps2_runtime/src/lib/Kernel/Stubs/LibC.cpp` to pass/return 64-bit IEEE-754 `double` via GPRs `$a0 → $v0` (instead of COP1 `$f12 → $f0`), fixing corruption of the 6,001-entry trig lookup table (`0x00498930`) built by `sub_001AACC0` and restoring PCSX2-matching 3D camera zoom/FOV and ATV rotation on ATV & Rider Select (`Page07`) and across the engine (guarded by `atv2_runtime_tests` and `tests/python/test_parity_boot.py`).
 - **Deterministic Verification & Parity Tooling**: Headless lockstep execution (`atv2_recomp --verify`), `boot_300f.oracle.jsonl` 300-frame libretro oracle parity, Unicorn R5900 ISA conformance fuzzer (`tools/isa_fuzzer/fuzzer.py`), 8-test bit-exact `atv2_vu1_tests` (`native_vu1_conformance`), `atv2_runtime_tests` (`native_runtime_contracts`), `atv2_subsystem_tests`, and static drift-prevention audit (`scripts/check_no_drift.py`).
-
-
 
 ## Target binary overview
 
@@ -103,6 +97,28 @@ Follow these steps to build and run the project from the repository root:
    ```bash
    ctest --test-dir build --output-on-failure
    ```
+
+## Principles
+
+- Clean Architecture
+- SOLID: Single Responsibility (SRP), Open/Closed (OCP), Liskov Substitution (LSP), Interface Segregation (ISP), Dependency Inversion (DIP)
+- Separation of Concerns (SOC)
+- Test-Driven Development (TDD)
+- Don't Repeat Yourself (DRY)
+- You Aren't Gonna Need It (YAGNI)
+- Keep It Simple, Silly (KISS)
+- Composition Over Inheritance
+- Small Commits
+
+## Design Patterns
+
+- Dirty Flag
+- Command Buffer (Batching)
+- Arena Allocator / Object Pool
+- Double / Ring Buffer
+- Flyweight (Resource/State cache)
+- Data Locality (Flat Arrays / SoA)
+- Dispatch Tables (Jump Tables / Static Polymorphism)
 
 ## Repository layout
 
