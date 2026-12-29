@@ -811,7 +811,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                          m_fastVu1->state().tBitEnabled = tBit;
                                          m_fastVu1->execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                             m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                            m_gs, &m_memory, startPC, top, itop, 65536u);
+                                                            m_gs, &m_memory, startPC, top, itop,
+                                                            VU1Interpreter::kDefaultMaxCycles);
                                          stoppedByD = m_fastVu1->state().stoppedByD;
                                          stoppedByT = m_fastVu1->state().stoppedByT;
                                      }
@@ -821,7 +822,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                          m_vu1.state().tBitEnabled = tBit;
                                          m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                        m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                       m_gs, &m_memory, startPC, top, itop, 65536);
+                                                       m_gs, &m_memory, startPC, top, itop,
+                                                       VU1Interpreter::kDefaultMaxCycles);
                                          stoppedByD = m_vu1.state().stoppedByD;
                                          stoppedByT = m_vu1.state().stoppedByT;
                                      }
@@ -857,7 +859,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                          m_fastVu1->state().tBitEnabled = tBit;
                                          m_fastVu1->resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                            m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                           m_gs, &m_memory, top, itop, 65536u);
+                                                           m_gs, &m_memory, top, itop,
+                                                           VU1Interpreter::kDefaultMaxCycles);
                                          stoppedByD = m_fastVu1->state().stoppedByD;
                                          stoppedByT = m_fastVu1->state().stoppedByT;
                                      }
@@ -867,7 +870,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                          m_vu1.state().tBitEnabled = tBit;
                                          m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                       m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                      m_gs, &m_memory, top, itop, 65536);
+                                                      m_gs, &m_memory, top, itop,
+                                                      VU1Interpreter::kDefaultMaxCycles);
                                          stoppedByD = m_vu1.state().stoppedByD;
                                          stoppedByT = m_vu1.state().stoppedByT;
                                      }

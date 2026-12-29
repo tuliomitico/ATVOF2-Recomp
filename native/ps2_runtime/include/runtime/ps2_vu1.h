@@ -48,16 +48,19 @@ public:
 
     void reset();
 
+    static constexpr uint32_t kDefaultMaxCycles = 4194304u;
+
     void execute(uint8_t *vuCode, uint32_t codeSize,
                  uint8_t *vuData, uint32_t dataSize,
                  GS &gs, PS2Memory *memory = nullptr,
                  uint32_t startPC = 0, uint32_t top = 0, uint32_t itop = 0,
-                 uint32_t maxCycles = 65536);
+                 uint32_t maxCycles = kDefaultMaxCycles);
 
     void resume(uint8_t *vuCode, uint32_t codeSize,
                 uint8_t *vuData, uint32_t dataSize,
                 GS &gs, PS2Memory *memory = nullptr,
-                uint32_t top = 0, uint32_t itop = 0, uint32_t maxCycles = 65536);
+                uint32_t top = 0, uint32_t itop = 0,
+                uint32_t maxCycles = kDefaultMaxCycles);
 
     VU1State &state() { return m_state; }
     const VU1State &state() const { return m_state; }

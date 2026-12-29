@@ -38,14 +38,18 @@ class FastVU1Interpreter {
 
   void reset();
 
+  static constexpr uint32_t kDefaultMaxCycles =
+      VU1Interpreter::kDefaultMaxCycles;
+
   void execute(uint8_t* vu_code, uint32_t code_size, uint8_t* vu_data,
                uint32_t data_size, GS& gs, PS2Memory* memory = nullptr,
                uint32_t start_pc = 0, uint32_t top = 0, uint32_t itop = 0,
-               uint32_t max_cycles = 65536);
+               uint32_t max_cycles = kDefaultMaxCycles);
 
   void resume(uint8_t* vu_code, uint32_t code_size, uint8_t* vu_data,
               uint32_t data_size, GS& gs, PS2Memory* memory = nullptr,
-              uint32_t top = 0, uint32_t itop = 0, uint32_t max_cycles = 65536);
+              uint32_t top = 0, uint32_t itop = 0,
+              uint32_t max_cycles = kDefaultMaxCycles);
 
   VU1State& state() { return m_state; }
   const VU1State& state() const { return m_state; }

@@ -3929,6 +3929,15 @@ void FastVU1Interpreter::run(uint8_t* vu_code, uint32_t code_size,
     m_state.haltAfterDelaySlot = false;
     m_pending_halt_d = false;
     m_pending_halt_t = false;
+  } else if (m_perf_log && !m_stop_requested && m_cycle >= budget_end) {
+    static uint32_t s_budget_warns = 0u;
+    if (s_budget_warns < 8u) {
+      ++s_budget_warns;
+      std::fprintf(stderr,
+                   "[vu1-fast] WARNING: hit max_cycles=%u before E-bit at "
+                   "pc=0x%x top=0x%x itop=0x%x\n",
+                   max_cycles, m_state.pc, m_state.top, m_state.itop);
+    }
   }
   m_state.cycles = m_cycle;
   m_mxcsr_active = false;

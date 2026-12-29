@@ -1840,6 +1840,19 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         m_pendingHaltD = false;
         m_pendingHaltT = false;
     }
+    else if (!m_stopRequested && m_cycle >= budgetEnd)
+    {
+        static const bool s_perfLog = std::getenv("PS2X_PERF_LOG") != nullptr;
+        static uint32_t s_budgetWarns = 0u;
+        if (s_perfLog && s_budgetWarns < 8u)
+        {
+            ++s_budgetWarns;
+            std::fprintf(stderr,
+                         "[vu1] WARNING: hit maxCycles=%u before E-bit at "
+                         "pc=0x%x top=0x%x itop=0x%x\n",
+                         maxCycles, m_state.pc, m_state.top, m_state.itop);
+        }
+    }
     m_state.cycles = m_cycle;
     if (useVuRounding && previousRoundingMode != -1)
         std::fesetround(previousRoundingMode);

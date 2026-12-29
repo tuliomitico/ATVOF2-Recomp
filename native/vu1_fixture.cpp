@@ -523,26 +523,28 @@ ParityResult test_xgkick_doublebuf_and_overlap() {
   p.set_qword_f(0, 1.0f, 2.0f, 3.0f, 4.0f);
   p.set_qword_f(1, 5.0f, 6.0f, 7.0f, 8.0f);
 
-  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));    // LQ vf1, 0
-  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 2, 0, 1));    // LQ vf2, 1
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, 20u));    // vi1 = 20 (pkt A)
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 40u));    // vi2 = 40 (pkt B)
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 3, 0, 60u));    // vi3 = 60 (disjoint)
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 4u));     // vi4 = 4 iters
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x6C));       // XGKICK vi1 (pkt A)
-  // Self-loop writing to disjoint buffer (qw 60..63) AND overlapping pkt A qw 23
+  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));  // LQ vf1, 0
+  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 2, 0, 1));  // LQ vf2, 1
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, 20u));  // vi1 = 20 (pkt A)
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 40u));  // vi2 = 40 (pkt B)
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 3, 0, 60u));  // vi3 = 60 (disjoint)
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 4u));   // vi4 = 4 iters
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x6C));     // XGKICK vi1 (pkt A)
+  // Self-loop writing to disjoint buffer (qw 60..63) AND overlapping pkt A qw
+  // 23
   const uint32_t loop_pc = p.count;
   p.emit(enc_upper(0xF, 2, 1, 1, 0x28),
-         enc_lower_sp(0xF, 3, 1, 0x35));                  // ADD vf1 | SQI vf1,(vi3++)
-  p.emit(kUpperNop, enc_lower_hi(0x01, 0xF, 1, 2, 3));    // SQ vf2, 3(vi1) (overlap!)
-  p.emit(kUpperNop, enc_lower_imm15(0x09, 4, 4, 1u));     // ISUBIU vi4, vi4, 1
+         enc_lower_sp(0xF, 3, 1, 0x35));  // ADD vf1 | SQI vf1,(vi3++)
+  p.emit(kUpperNop,
+         enc_lower_hi(0x01, 0xF, 1, 2, 3));  // SQ vf2, 3(vi1) (overlap!)
+  p.emit(kUpperNop, enc_lower_imm15(0x09, 4, 4, 1u));  // ISUBIU vi4, vi4, 1
   const int32_t rel =
       static_cast<int32_t>(loop_pc) - static_cast<int32_t>(p.count + 1u);
-  p.emit(kUpperNop, enc_lower_hi(0x29, 0, 0, 4, rel));    // IBNE vi4, vi0, loop
-  p.emit(kUpperNop, kLowerNop);                           // delay slot
+  p.emit(kUpperNop, enc_lower_hi(0x29, 0, 0, 4, rel));  // IBNE vi4, vi0, loop
+  p.emit(kUpperNop, kLowerNop);                         // delay slot
   // Second consecutive XGKICK while pkt A may still be active or just finished
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 2, 0x6C));       // XGKICK vi2 (pkt B)
-  p.emit(kUpperNop, enc_lower_hi(0x01, 0xF, 0, 1, 70));   // SQ vf1, 70(vi0)
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 2, 0x6C));      // XGKICK vi2 (pkt B)
+  p.emit(kUpperNop, enc_lower_hi(0x01, 0xF, 0, 1, 70));  // SQ vf1, 70(vi0)
   p.emit_end();
 
   return run_parity("test_xgkick_doublebuf_and_overlap", p, false, true);
@@ -599,53 +601,57 @@ ParityResult test_jr_flag_scan_parity() {
   {
     VuProgram p;
     p.set_qword_f(0, 3.0e38f, -2.0f, 4.0f, 1.0f);
-    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));    // 0: LQ vf1, 0
-    p.emit(kUpperNop, enc_lower_hi(0x21, 0, 15, 0, 3));     // 1: BAL vi15, +3 -> 5
-    p.emit(kUpperNop, kLowerNop);                           // 2: delay
-    p.emit_end();                                           // 3..4: halt
-    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);       // 5: ADD vf2, vf1, vf1
-    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 15, 0));     // 6: JR vi15
-    p.emit(kUpperNop, kLowerNop);                           // 7: delay
+    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));  // 0: LQ vf1, 0
+    p.emit(kUpperNop, enc_lower_hi(0x21, 0, 15, 0, 3));  // 1: BAL vi15, +3 -> 5
+    p.emit(kUpperNop, kLowerNop);                        // 2: delay
+    p.emit_end();                                        // 3..4: halt
+    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);    // 5: ADD vf2, vf1, vf1
+    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 15, 0));  // 6: JR vi15
+    p.emit(kUpperNop, kLowerNop);                        // 7: delay
     // Unrelated FSAND at slot 500
-    const uint64_t fsand_pair =
-        (static_cast<uint64_t>(kUpperNop) << 32) |
-        enc_lower_imm15(0x16, 1, 0, 0x0FFFu);
+    const uint64_t fsand_pair = (static_cast<uint64_t>(kUpperNop) << 32) |
+                                enc_lower_imm15(0x16, 1, 0, 0x0FFFu);
     std::memcpy(p.code.data() + 500u * 8u, &fsand_pair, 8u);
     const ParityResult r = run_parity("test_jr_flag_scan_dead", p, false, true);
     if (!r.ok) return r;
   }
 
-  // Case B: IADDIU vi4, vi0, 6; JR vi4 jumps directly to FSAND -> MUST track flags!
+  // Case B: IADDIU vi4, vi0, 6; JR vi4 jumps directly to FSAND -> MUST track
+  // flags!
   {
     VuProgram p;
     p.set_qword_f(0, 3.0e38f, -2.0f, 0.0f, 1.0f);
-    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));    // 0: LQ vf1, 0
-    p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 6u));     // 1: vi4 = 6
-    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);       // 2: ADD vf2 (overflow)
-    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));      // 3: JR vi4 -> 6
-    p.emit(kUpperNop, kLowerNop);                           // 4: delay
-    p.emit(kUpperNop, kLowerNop);                           // 5: padding
-    p.emit(kUpperNop, kLowerNop);                           // 6: wait FMAC
-    p.emit(kUpperNop, kLowerNop);                           // 7: wait FMAC
-    p.emit(kUpperNop, enc_lower_imm15(0x16, 2, 0, 0x0FFFu)); // 8: FSAND vi2, 0xFFF
+    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));  // 0: LQ vf1, 0
+    p.emit(kUpperNop, enc_lower_imm15(0x08, 4, 0, 6u));   // 1: vi4 = 6
+    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);   // 2: ADD vf2 (overflow)
+    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));  // 3: JR vi4 -> 6
+    p.emit(kUpperNop, kLowerNop);                       // 4: delay
+    p.emit(kUpperNop, kLowerNop);                       // 5: padding
+    p.emit(kUpperNop, kLowerNop);                       // 6: wait FMAC
+    p.emit(kUpperNop, kLowerNop);                       // 7: wait FMAC
+    p.emit(kUpperNop,
+           enc_lower_imm15(0x16, 2, 0, 0x0FFFu));  // 8: FSAND vi2, 0xFFF
     p.emit_end();
     const ParityResult r = run_parity("test_jr_flag_scan_live", p, true, true);
     if (!r.ok) return r;
   }
 
-  // Case C: Dynamic ILW vi4 -> JR vi4 into FSAND -> MUST taint vi4 & track flags!
+  // Case C: Dynamic ILW vi4 -> JR vi4 into FSAND -> MUST taint vi4 & track
+  // flags!
   {
     VuProgram p;
     p.set_qword_f(0, 3.0e38f, -2.0f, 0.0f, 1.0f);
     p.set_qword_u(1, 6u, 0u, 0u, 0u);
-    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));    // 0: LQ vf1, 0
-    p.emit(kUpperNop, enc_lower_hi(0x04, 0x8, 4, 0, 1));    // 1: ILW.x vi4, 1(vi0)
-    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);       // 2: ADD vf2 (overflow)
-    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));      // 3: JR vi4 -> 6
-    p.emit(kUpperNop, kLowerNop);                           // 4: delay
-    p.emit(kUpperNop, kLowerNop);                           // 5: padding
-    p.emit(kUpperNop, kLowerNop);                           // 6: wait
-    p.emit(kUpperNop, enc_lower_imm15(0x16, 2, 0, 0x0FFFu)); // 7: FSAND vi2, 0xFFF
+    p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));  // 0: LQ vf1, 0
+    p.emit(kUpperNop,
+           enc_lower_hi(0x04, 0x8, 4, 0, 1));           // 1: ILW.x vi4, 1(vi0)
+    p.emit(enc_upper(0xF, 1, 1, 2, 0x28), kLowerNop);   // 2: ADD vf2 (overflow)
+    p.emit(kUpperNop, enc_lower_hi(0x24, 0, 0, 4, 0));  // 3: JR vi4 -> 6
+    p.emit(kUpperNop, kLowerNop);                       // 4: delay
+    p.emit(kUpperNop, kLowerNop);                       // 5: padding
+    p.emit(kUpperNop, kLowerNop);                       // 6: wait
+    p.emit(kUpperNop,
+           enc_lower_imm15(0x16, 2, 0, 0x0FFFu));  // 7: FSAND vi2, 0xFFF
     p.emit_end();
     const ParityResult r = run_parity("test_jr_flag_scan_ilw", p, true, true);
     if (!r.ok) return r;
@@ -660,30 +666,32 @@ ParityResult test_jit_inlined_ops_and_acc_cache() {
   VuProgram p;
   p.set_qword_f(0, 2.0f, -3.0f, 5.0f, 1.0f);
   p.set_qword_f(1, 1.0f, 4.0f, -2.0f, 10.0f);
-  p.set_qword_u(2, 0x7F800000u, 0xFF800000u, float_bits(2.0f),
-                float_bits(1.0f));  // exp==0xFF triggers JIT SlowFixup mid-ACC-chain!
+  p.set_qword_u(
+      2, 0x7F800000u, 0xFF800000u, float_bits(2.0f),
+      float_bits(1.0f));  // exp==0xFF triggers JIT SlowFixup mid-ACC-chain!
   p.set_qword_u(3, 0x1234u, 0x5678u, 0x9ABCu, 0xDEF0u);
 
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 4u));     // vi2 = 4
-  p.emit(kUpperNop, enc_lower_sp(0xF, 4, 2, 0x36));       // LQD vf4, (--vi2) -> qw 3
-  p.emit(kUpperNop, enc_lower_sp(0xF, 3, 2, 0x36));       // LQD vf3, (--vi2) -> qw 2
-  p.emit(kUpperNop, enc_lower_sp(0xF, 2, 2, 0x36));       // LQD vf2, (--vi2) -> qw 1
-  p.emit(kUpperNop, enc_lower_sp(0xF, 1, 2, 0x36));       // LQD vf1, (--vi2) -> qw 0
-  p.emit(kUpperNop | kBitI, float_bits(1.5f));            // I = 1.5f
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 4u));  // vi2 = 4
+  p.emit(kUpperNop, enc_lower_sp(0xF, 4, 2, 0x36));  // LQD vf4, (--vi2) -> qw 3
+  p.emit(kUpperNop, enc_lower_sp(0xF, 3, 2, 0x36));  // LQD vf3, (--vi2) -> qw 2
+  p.emit(kUpperNop, enc_lower_sp(0xF, 2, 2, 0x36));  // LQD vf2, (--vi2) -> qw 1
+  p.emit(kUpperNop, enc_lower_sp(0xF, 1, 2, 0x36));  // LQD vf1, (--vi2) -> qw 0
+  p.emit(kUpperNop | kBitI, float_bits(1.5f));       // I = 1.5f
   // MAXx, MINIy, MAXi, MINIi
-  p.emit(enc_upper(0xF, 2, 1, 5, 0x10), kLowerNop);       // MAXx vf5, vf1, vf2x
-  p.emit(enc_upper(0xF, 2, 1, 6, 0x15), kLowerNop);       // MINIy vf6, vf1, vf2y
-  p.emit(enc_upper(0xF, 0, 1, 7, 0x1D), kLowerNop);       // MAXi vf7, vf1, I
-  p.emit(enc_upper(0xF, 0, 1, 8, 0x1F), kLowerNop);       // MINIi vf8, vf1, I
+  p.emit(enc_upper(0xF, 2, 1, 5, 0x10), kLowerNop);  // MAXx vf5, vf1, vf2x
+  p.emit(enc_upper(0xF, 2, 1, 6, 0x15), kLowerNop);  // MINIy vf6, vf1, vf2y
+  p.emit(enc_upper(0xF, 0, 1, 7, 0x1D), kLowerNop);  // MAXi vf7, vf1, I
+  p.emit(enc_upper(0xF, 0, 1, 8, 0x1F), kLowerNop);  // MINIi vf8, vf1, I
   // Cross product via OPMULA + OPMSUB (cached ACC in xmm9!)
-  p.emit(enc_upper_sp(0xE, 2, 1, 0x2E), kLowerNop);       // OPMULA.xyz ACC, vf1, vf2
-  p.emit(enc_upper(0xE, 1, 2, 9, 0x2E), kLowerNop);       // OPMSUB.xyz vf9, vf2, vf1
+  p.emit(enc_upper_sp(0xE, 2, 1, 0x2E), kLowerNop);  // OPMULA.xyz ACC, vf1, vf2
+  p.emit(enc_upper(0xE, 1, 2, 9, 0x2E), kLowerNop);  // OPMSUB.xyz vf9, vf2, vf1
   // Matrix-style ACC chain with overflow slow path in the middle
-  p.emit(enc_upper_sp(0xF, 1, 2, 0x18), kLowerNop);       // MULAx ACC, vf2, vf1x
-  p.emit(enc_upper_sp(0xF, 3, 3, 0x08), kLowerNop);       // MADDAx ACC, vf3, vf3x (overflow!)
-  p.emit(enc_upper(0xF, 1, 2, 10, 0x09), kLowerNop);      // MADDy vf10, vf2, vf1y
+  p.emit(enc_upper_sp(0xF, 1, 2, 0x18), kLowerNop);  // MULAx ACC, vf2, vf1x
+  p.emit(enc_upper_sp(0xF, 3, 3, 0x08),
+         kLowerNop);  // MADDAx ACC, vf3, vf3x (overflow!)
+  p.emit(enc_upper(0xF, 1, 2, 10, 0x09), kLowerNop);  // MADDy vf10, vf2, vf1y
   // CLIP + FCAND / FCEQ / FCOR
-  p.emit(enc_upper_sp(0xE, 2, 1, 0x1F), kLowerNop);       // CLIP vf1.xyz, vf2.w
+  p.emit(enc_upper_sp(0xE, 2, 1, 0x1F), kLowerNop);  // CLIP vf1.xyz, vf2.w
   p.emit(kUpperNop, kLowerNop);
   p.emit(kUpperNop, kLowerNop);
   p.emit(kUpperNop, kLowerNop);
@@ -694,16 +702,18 @@ ParityResult test_jit_inlined_ops_and_acc_cache() {
   p.emit(kUpperNop, enc_lower_hi(0x13, 0, 0, 0, 0x7FF));  // FCOR vi1, 0x7FF
   p.emit(kUpperNop, enc_lower_imm15(0x08, 5, 1, 0u));     // vi5 = vi1
   // EFU ERLENG + WAITP + MFP (inlined)
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x73));       // ERLENG vf1
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));       // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 11, 0, 0x64));      // MFP vf11, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x73));   // ERLENG vf1
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 11, 0, 0x64));  // MFP vf11, P
   // ILWR + ISWR + SQD
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 6, 0, 3u));     // vi6 = 3
-  p.emit(kUpperNop, enc_lower_sp(0x4, 7, 6, 0x3E));       // ILWR.y vi7, (vi6)
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 8, 0, 20u));    // vi8 = 20
-  p.emit(kUpperNop, enc_lower_sp(0xF, 7, 8, 0x3F));       // ISWR.xyzw vi7, (vi8)
-  p.emit(kUpperNop, enc_lower_sp(0xF, 8, 9, 0x37));       // SQD vf9, (--vi8) -> qw 19
-  p.emit(kUpperNop, enc_lower_sp(0xA, 8, 10, 0x37));      // SQD.xz vf10, (--vi8) -> qw 18
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 6, 0, 3u));   // vi6 = 3
+  p.emit(kUpperNop, enc_lower_sp(0x4, 7, 6, 0x3E));     // ILWR.y vi7, (vi6)
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 8, 0, 20u));  // vi8 = 20
+  p.emit(kUpperNop, enc_lower_sp(0xF, 7, 8, 0x3F));     // ISWR.xyzw vi7, (vi8)
+  p.emit(kUpperNop,
+         enc_lower_sp(0xF, 8, 9, 0x37));  // SQD vf9, (--vi8) -> qw 19
+  p.emit(kUpperNop,
+         enc_lower_sp(0xA, 8, 10, 0x37));  // SQD.xz vf10, (--vi8) -> qw 18
   p.emit_end();
 
   return run_parity("test_jit_inlined_ops_and_acc_cache", p, false, true);
@@ -717,30 +727,31 @@ ParityResult test_mac_only_jit_and_fmand_parity() {
   p.set_qword_f(1, -1.5f, 4.0f, 0.0f, -3.0f);
 
   // Early non-MAC-live block (runs in VU1BlockJit!)
-  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));    // 0: LQ vf1, 0
-  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 2, 0, 1));    // 1: LQ vf2, 1
-  p.emit(kUpperNop, kLowerNop);                           // 2
-  p.emit(kUpperNop, kLowerNop);                           // 3
-  p.emit(enc_upper(0xF, 2, 1, 3, 0x2A), kLowerNop);       // 4: MUL vf3, vf1, vf2
-  p.emit(enc_upper(0xF, 2, 1, 4, 0x28), kLowerNop);       // 5: ADD vf4, vf1, vf2
-  p.emit(kUpperNop, kLowerNop);                           // 6
-  p.emit(kUpperNop, kLowerNop);                           // 7
-  p.emit(kUpperNop, kLowerNop);                           // 8
-  p.emit(kUpperNop, kLowerNop);                           // 9
+  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));  // 0: LQ vf1, 0
+  p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 2, 0, 1));  // 1: LQ vf2, 1
+  p.emit(kUpperNop, kLowerNop);                         // 2
+  p.emit(kUpperNop, kLowerNop);                         // 3
+  p.emit(enc_upper(0xF, 2, 1, 3, 0x2A), kLowerNop);     // 4: MUL vf3, vf1, vf2
+  p.emit(enc_upper(0xF, 2, 1, 4, 0x28), kLowerNop);     // 5: ADD vf4, vf1, vf2
+  p.emit(kUpperNop, kLowerNop);                         // 6
+  p.emit(kUpperNop, kLowerNop);                         // 7
+  p.emit(kUpperNop, kLowerNop);                         // 8
+  p.emit(kUpperNop, kLowerNop);                         // 9
   // MAC-live window (runs in interpreter with TrackFlags=true!)
-  p.emit(enc_upper(0xF, 2, 1, 5, 0x28), kLowerNop);       // 10: ADD vf5 (zero x,z,w!)
-  p.emit(kUpperNop, kLowerNop);                           // 11
-  p.emit(kUpperNop, kLowerNop);                           // 12
-  p.emit(kUpperNop, kLowerNop);                           // 13
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, 0xFFFFu));// 14: vi1 = 0xFFFF
-  p.emit(kUpperNop, 0x34010800u);                         // 15: FMAND vi1, vi1 (ATV2 0xa48!)
-  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 1, 0u));     // 16: vi2 = vi1
+  p.emit(enc_upper(0xF, 2, 1, 5, 0x28),
+         kLowerNop);             // 10: ADD vf5 (zero x,z,w!)
+  p.emit(kUpperNop, kLowerNop);  // 11
+  p.emit(kUpperNop, kLowerNop);  // 12
+  p.emit(kUpperNop, kLowerNop);  // 13
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, 0xFFFFu));  // 14: vi1 = 0xFFFF
+  p.emit(kUpperNop, 0x34010800u);  // 15: FMAND vi1, vi1 (ATV2 0xa48!)
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 1, 0u));  // 16: vi2 = vi1
   p.emit_end();
 
   // Check registers, vi1/vi2, PC, cycles, and MAC flag (skip sticky STATUS
   // since only MAC is read in this microprogram).
-  const ParityResult r = run_parity("test_mac_only_jit_and_fmand_parity", p,
-                                    false, true);
+  const ParityResult r =
+      run_parity("test_mac_only_jit_and_fmand_parity", p, false, true);
   if (!r.ok) return r;
   return {true, ""};
 }
@@ -749,9 +760,9 @@ ParityResult test_mac_only_jit_and_fmand_parity() {
 // (ESQR/ELENG/ERLENG/ESQRT/ERSQRT/ERCPR) match reference VU1Interpreter.
 ParityResult test_inline_clip_and_efu_parity() {
   VuProgram p;
-  p.set_qword_f(0, 3.0f, -4.0f, 12.0f, 5.0f);   // |v| > w on z (12 > 5), len=13
-  p.set_qword_f(1, 0.5f, -0.25f, 0.1f, 0.0f);   // w == 0 -> limit = 0x007FFFFF
-  p.set_qword_f(2, 4.0f, 9.0f, 16.0f, 25.0f);   // positive scalars for EFU
+  p.set_qword_f(0, 3.0f, -4.0f, 12.0f, 5.0f);  // |v| > w on z (12 > 5), len=13
+  p.set_qword_f(1, 0.5f, -0.25f, 0.1f, 0.0f);  // w == 0 -> limit = 0x007FFFFF
+  p.set_qword_f(2, 4.0f, 9.0f, 16.0f, 25.0f);  // positive scalars for EFU
 
   p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 1, 0, 0));
   p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 2, 0, 1));
@@ -772,21 +783,21 @@ ParityResult test_inline_clip_and_efu_parity() {
   p.emit(kUpperNop, kLowerNop);
   p.emit(kUpperNop, enc_lower_hi(0x1C, 0, 3, 0, 0));  // FCGET vi3
   // Inline ESQR, ELENG, ERLENG, ESQRT, ERCPR (all checked against ref!)
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x70));   // ESQR vf1
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 4, 0, 0x64));   // MFP vf4, P
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x72));   // ELENG vf1
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 5, 0, 0x64));   // MFP vf5, P
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x73));   // ERLENG vf1
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 6, 0, 0x64));   // MFP vf6, P
-  p.emit(kUpperNop, enc_lower_sp(0x1, 0, 3, 0x78));   // ESQRT vf3.y
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 7, 0, 0x64));   // MFP vf7, P
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 3, 0x7A));   // ERCPR vf3.x
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 8, 0, 0x64));   // MFP vf8, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x70));  // ESQR vf1
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));  // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 4, 0, 0x64));  // MFP vf4, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x72));  // ELENG vf1
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));  // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 5, 0, 0x64));  // MFP vf5, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 1, 0x73));  // ERLENG vf1
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));  // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 6, 0, 0x64));  // MFP vf6, P
+  p.emit(kUpperNop, enc_lower_sp(0x1, 0, 3, 0x78));  // ESQRT vf3.y
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));  // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 7, 0, 0x64));  // MFP vf7, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 3, 0x7A));  // ERCPR vf3.x
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));  // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 8, 0, 0x64));  // MFP vf8, P
   p.emit_end();
 
   return run_parity("test_inline_clip_and_efu_parity", p, false, true);
@@ -805,39 +816,40 @@ ParityResult test_efu_high_vf_registers() {
   p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 22, 0, 1));  // LQ vf22, 1(vi0)
   p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, 25, 0, 2));  // LQ vf25, 2(vi0)
   p.emit(kUpperNop, kLowerNop);
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x70));     // ESQR vf22
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 16, 0, 0x64));     // MFP vf16, P
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x72));     // ELENG vf22
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 17, 0, 0x64));     // MFP vf17, P
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x73));     // ERLENG vf22
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 18, 0, 0x64));     // MFP vf18, P
-  p.emit(kUpperNop, enc_lower_sp(0x1, 0, 25, 0x78));     // ESQRT vf25.y
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 19, 0, 0x64));     // MFP vf19, P
-  p.emit(kUpperNop, enc_lower_sp(0x2, 0, 25, 0x79));     // ERSQRT vf25.z
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 20, 0, 0x64));     // MFP vf20, P
-  p.emit(kUpperNop, enc_lower_sp(0x3, 0, 25, 0x7A));     // ERCPR vf25.w
-  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));      // WAITP
-  p.emit(kUpperNop, enc_lower_sp(0xF, 21, 0, 0x64));     // MFP vf21, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x70));  // ESQR vf22
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 16, 0, 0x64));  // MFP vf16, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x72));  // ELENG vf22
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 17, 0, 0x64));  // MFP vf17, P
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 22, 0x73));  // ERLENG vf22
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 18, 0, 0x64));  // MFP vf18, P
+  p.emit(kUpperNop, enc_lower_sp(0x1, 0, 25, 0x78));  // ESQRT vf25.y
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 19, 0, 0x64));  // MFP vf19, P
+  p.emit(kUpperNop, enc_lower_sp(0x2, 0, 25, 0x79));  // ERSQRT vf25.z
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 20, 0, 0x64));  // MFP vf20, P
+  p.emit(kUpperNop, enc_lower_sp(0x3, 0, 25, 0x7A));  // ERCPR vf25.w
+  p.emit(kUpperNop, enc_lower_sp(0x0, 0, 0, 0x7B));   // WAITP
+  p.emit(kUpperNop, enc_lower_sp(0xF, 21, 0, 0x64));  // MFP vf21, P
   p.emit_end();
 
   return run_parity("test_efu_high_vf_registers", p, false, true);
 }
 
 // Test 13: Rapid back-to-back CLIP instructions recycling m_flag_pipeline slots
-// across a multi-cycle JIT block must commit in chronological issue_cycle order.
+// across a multi-cycle JIT block must commit in chronological issue_cycle
+// order.
 ParityResult test_clip_pipeline_chronological_commit() {
   VuProgram p;
-  p.set_qword_f(0, 10.0f, 0.0f, 0.0f, 5.0f);    // +X out (0x01)
-  p.set_qword_f(1, -10.0f, 0.0f, 0.0f, 5.0f);   // -X out (0x02)
-  p.set_qword_f(2, 0.0f, 10.0f, 0.0f, 5.0f);    // +Y out (0x04)
-  p.set_qword_f(3, 0.0f, -10.0f, 0.0f, 5.0f);   // -Y out (0x08)
-  p.set_qword_f(4, 0.0f, 0.0f, 10.0f, 5.0f);    // +Z out (0x10)
-  p.set_qword_f(5, 0.0f, 0.0f, -10.0f, 5.0f);   // -Z out (0x20)
+  p.set_qword_f(0, 10.0f, 0.0f, 0.0f, 5.0f);   // +X out (0x01)
+  p.set_qword_f(1, -10.0f, 0.0f, 0.0f, 5.0f);  // -X out (0x02)
+  p.set_qword_f(2, 0.0f, 10.0f, 0.0f, 5.0f);   // +Y out (0x04)
+  p.set_qword_f(3, 0.0f, -10.0f, 0.0f, 5.0f);  // -Y out (0x08)
+  p.set_qword_f(4, 0.0f, 0.0f, 10.0f, 5.0f);   // +Z out (0x10)
+  p.set_qword_f(5, 0.0f, 0.0f, -10.0f, 5.0f);  // -Z out (0x20)
 
   for (uint32_t i = 0u; i < 6u; ++i) {
     p.emit(kUpperNop, enc_lower_hi(0x00, 0xF, static_cast<uint8_t>(i + 1u), 0,
@@ -862,10 +874,13 @@ ParityResult test_clip_pipeline_chronological_commit() {
 // +-FLT_MAX before adding ACC) and MAX/MINI/ABS on PS2 exp==0xFF / subnormals.
 ParityResult test_madd_rz_saturation_and_minmax_abs_edge_cases() {
   VuProgram p;
-  p.set_qword_u(0, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F7FFFFFu, 0x00000000u);  // +-FLT_MAX
+  p.set_qword_u(0, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F7FFFFFu,
+                0x00000000u);  // +-FLT_MAX
   p.set_qword_f(1, 4088.0f, -37.1875f, 8.6875f, 0.0f);
-  p.set_qword_u(2, 0xFF7FFFFFu, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x3F800000u);  // -FLT_MAX,+FLT_MAX
-  p.set_qword_u(3, 0xFFFFFFFFu, 0x7FFFFFFFu, 0x00400000u, 0x80400000u);  // NaNs & subnormals
+  p.set_qword_u(2, 0xFF7FFFFFu, 0x7F7FFFFFu, 0xFF7FFFFFu,
+                0x3F800000u);  // -FLT_MAX,+FLT_MAX
+  p.set_qword_u(3, 0xFFFFFFFFu, 0x7FFFFFFFu, 0x00400000u,
+                0x80400000u);  // NaNs & subnormals
   p.set_qword_f(4, 10.0f, -10.0f, 0.0f, 0.0f);
 
   for (uint32_t i = 0u; i < 5u; ++i) {
@@ -875,14 +890,16 @@ ParityResult test_madd_rz_saturation_and_minmax_abs_edge_cases() {
   p.emit(kUpperNop, kLowerNop);
   // ACC = vf1 (+FLT_MAX, -FLT_MAX, +FLT_MAX, 0) via MULAw ACC, vf1, vf0w
   p.emit(enc_upper_sp(0xF, 0, 1, 0x1B), kLowerNop);
-  // MADDx vf6, vf2, vf3x: (+FLT_MAX) + 4088 * (-FLT_MAX) must be -FLT_MAX, not 0!
+  // MADDx vf6, vf2, vf3x: (+FLT_MAX) + 4088 * (-FLT_MAX) must be -FLT_MAX, not
+  // 0!
   p.emit(enc_upper(0xF, 3, 2, 6, 0x08), kLowerNop);
   // MSUB vf7, vf2, vf1: ACC - vf2 * vf1
   p.emit(enc_upper(0xF, 1, 2, 7, 0x2D), kLowerNop);
   // OPMULA + OPMSUB with +-FLT_MAX products
   p.emit(enc_upper_sp(0xE, 2, 1, 0x2E), kLowerNop);
   p.emit(enc_upper(0xE, 3, 2, 8, 0x2E), kLowerNop);
-  // MAX / MINI / ABS on PS2 exp==0xFF (NaN bit patterns -> +-FLT_MAX) & subnormals
+  // MAX / MINI / ABS on PS2 exp==0xFF (NaN bit patterns -> +-FLT_MAX) &
+  // subnormals
   p.emit(enc_upper(0xF, 5, 4, 9, 0x2B), kLowerNop);   // MAX vf9, vf4, vf5
   p.emit(enc_upper(0xF, 5, 4, 10, 0x2F), kLowerNop);  // MINI vf10, vf4, vf5
   p.emit(enc_upper(0xF, 4, 5, 11, 0x2B), kLowerNop);  // MAX vf11, vf5, vf4
@@ -892,6 +909,51 @@ ParityResult test_madd_rz_saturation_and_minmax_abs_edge_cases() {
 
   return run_parity("test_madd_rz_saturation_and_minmax_abs_edge_cases", p,
                     false, true);
+}
+
+// Test 15: A microprogram running past 65,536 cycles must finish at its E-bit
+// under kDefaultMaxCycles with exact parity between VU1Interpreter and
+// FastVU1Interpreter (guards against mid-loop terrain clipping truncation).
+ParityResult test_long_loop_exceeds_65536_default_budget() {
+  VuProgram p;
+  constexpr uint32_t kIterations = 25000u;
+  // PC 0: vi1 = kIterations
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 1, 0, kIterations));
+  // PC 8: ISUBIU vi1, vi1, 1
+  p.emit(kUpperNop, enc_lower_imm15(0x09, 1, 1, 1u));
+  // PC 16: NOP (avoids branch VI delay hazard)
+  p.emit(kUpperNop, kLowerNop);
+  // PC 24: IBNE vi1, vi0, -3 (branch target = PC 8)
+  p.emit(kUpperNop, enc_lower_hi(0x29, 0, 0, 1, -3));
+  // PC 32: NOP (delay slot)
+  p.emit(kUpperNop, kLowerNop);
+  // PC 40: sentinel vi2 = 42 proves execution reached past the loop
+  p.emit(kUpperNop, enc_lower_imm15(0x08, 2, 0, 42u));
+  p.emit_end();
+
+  GS gs_ref, gs_fast;
+  VU1Interpreter vu_ref;
+  ps2_vu1::FastVU1Interpreter vu_fast;
+  auto data_ref = p.data;
+  auto data_fast = p.data;
+  vu_ref.execute(p.code.data(), kCodeSize, data_ref.data(), kDataSize, gs_ref);
+  vu_fast.execute(p.code.data(), kCodeSize, data_fast.data(), kDataSize,
+                  gs_fast);
+
+  if (vu_ref.state().cycles <= 65536u || vu_ref.state().vi[2] != 42) {
+    return {false,
+            "test_long_loop_exceeds_65536_default_budget: reference VU1 did "
+            "not finish past 65536 cycles"};
+  }
+  if (vu_ref.state().cycles != vu_fast.state().cycles ||
+      vu_ref.state().pc != vu_fast.state().pc ||
+      vu_ref.state().vi[1] != vu_fast.state().vi[1] ||
+      vu_ref.state().vi[2] != vu_fast.state().vi[2]) {
+    return {false,
+            "test_long_loop_exceeds_65536_default_budget: FastVU1 vs "
+            "VU1Interpreter mismatch"};
+  }
+  return {true, ""};
 }
 
 }  // namespace
@@ -915,6 +977,7 @@ int main() {
       &test_efu_high_vf_registers,
       &test_clip_pipeline_chronological_commit,
       &test_madd_rz_saturation_and_minmax_abs_edge_cases,
+      &test_long_loop_exceeds_65536_default_budget,
   };
 
   int failures = 0;
