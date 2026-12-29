@@ -83,9 +83,7 @@ class CheckNoDriftTests(unittest.TestCase):
             "native/runtime/custom.cpp",
             "auto t = std::chrono::steady_clock::now();\n",
         )
-        self.assertTrue(
-            any("[NO_WALL_CLOCK]" in v for v in atv2_violations)
-        )
+        self.assertTrue(any("[NO_WALL_CLOCK]" in v for v in atv2_violations))
 
 
 if __name__ == "__main__":
