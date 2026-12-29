@@ -15,7 +15,9 @@ repos:
 
       - id: validate-docs-json
         name: Validate binary manifest and RAM map JSON
-        entry: .venv/bin/python -m json.tool
+        # Do not invoke `python -m json.tool` directly: with 2+ files it treats
+        # the second positional arg as `outfile` and overwrites docs/ram-map.json.
+        entry: .venv/bin/python -c 'import json, pathlib, sys; [json.loads(pathlib.Path(p).read_text(encoding="utf-8")) for p in sys.argv[1:]]'
         language: system
         files: ^docs/(binary-manifest|ram-map)\.json$
 
