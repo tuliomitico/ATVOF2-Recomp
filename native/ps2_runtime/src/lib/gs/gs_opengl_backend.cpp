@@ -30,10 +30,13 @@
 namespace {
 
 using namespace ps2_gs_gl;
+using ps2_gs_vk::DrawHazardCheck;
 using ps2_gs_vk::GpuDrawState;
 using ps2_gs_vk::GpuVertex;
 using ps2_gs_vk::PageBitmask;
 using ps2_gs_vk::PageSpan;
+using ps2_gs_vk::SegmentDrawInfo;
+using ps2_gs_vk::SegmentHazardTracker;
 using ps2_gs_vk::computePageSpan;
 using ps2_gs_vk::spansOverlap;
 
@@ -71,23 +74,6 @@ uint16_t encodeFramePixelPSMCT16(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   return static_cast<uint16_t>(((r >> 3) & 0x1Fu) | (((g >> 3) & 0x1Fu) << 5) |
                                (((b >> 3) & 0x1Fu) << 10) |
                                ((a >= 0x40u) ? 0x8000u : 0u));
-}
-
-uint32_t clampTextureExtent(uint64_t clamp, uint32_t shift, uint32_t texSize) {
-  const uint8_t mode = static_cast<uint8_t>((clamp >> (shift * 2u)) & 0x3u);
-  if (mode == 2u) {
-    const uint32_t regMax =
-        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
-    return regMax + 1u;
-  }
-  if (mode == 3u) {
-    const uint32_t regMin =
-        static_cast<uint32_t>((clamp >> (4u + shift * 20u)) & 0x3FFu);
-    const uint32_t regMax =
-        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
-    return (regMin | regMax) + 1u;
-  }
-  return std::max<uint32_t>(texSize, 1u);
 }
 
 inline bool shouldCullPrimitive(const GSPrimitiveBatch& batch) {
@@ -1121,13 +1107,8 @@ class GSOpenGLBackend final : public GSRasterBackend {
     m_cpuDrawStates.clear();
     m_cpuUploadStaging.clear();
     m_hasLastDrawState = false;
-    m_segUploadPages.clear();
-    m_segClutReadPages.clear();
-    m_segTexReadPages.clear();
-    m_segDrawPages.clear();
+    m_segHazards.clear();
     m_segLastUploadSeq = 0u;
-    m_lastTargetKey = UINT64_MAX;
-    m_lastTexKey = UINT64_MAX;
   }
 
   void resetTrackingOnGlThread() {
@@ -1262,27 +1243,15 @@ class GSOpenGLBackend final : public GSRasterBackend {
       flushSegmentOnGlThread();
     }
 
-    const auto& ctx = st.context;
-    if (st.prim.tme) {
-      const auto& tex = ctx.tex0;
-      const uint32_t extU = clampTextureExtent(ctx.clamp, 0u, st.textureWidth);
-      const uint32_t extV = clampTextureExtent(ctx.clamp, 1u, st.textureHeight);
-      const uint64_t tkey =
-          (static_cast<uint64_t>(tex.tbp0) << 0u) ^
-          (static_cast<uint64_t>(tex.tbw) << 16u) ^
-          (static_cast<uint64_t>(tex.psm) << 24u) ^
-          (static_cast<uint64_t>(extU) << 32u) ^
-          (static_cast<uint64_t>(extV) << 44u);
-      if (tkey != m_lastTexKey || m_texFlushPending) {
-        const PageSpan texSpan = computePageSpan(
-            tex.tbp0, std::max<uint8_t>(tex.tbw, 1u), tex.psm, 0u, 0u,
-            extU - 1u, extV - 1u);
-        if (m_texFlushPending && m_dirtyDrawPages.overlapsSpan(texSpan)) {
-          flushSegmentOnGlThread();
-        }
-        m_segTexReadPages.markSpan(texSpan);
-        m_lastTexKey = tkey;
+    bool flushAfter = false;
+    if (!m_segHazards.isSameAsLast(st)) {
+      const SegmentDrawInfo info = m_segHazards.classifyDraw(st);
+      const DrawHazardCheck haz = m_segHazards.checkDraw(info);
+      if (haz.flushBefore) {
+        flushSegmentOnGlThread();
       }
+      m_segHazards.recordDraw(info);
+      flushAfter = haz.flushAfter;
     }
 
     uint32_t drawStateIdx = m_lastDrawStateIdx;
@@ -1309,6 +1278,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
                           m_cpuVerts.data() + vertStart);
     ++m_statPrims;
 
+    const auto& ctx = st.context;
     const ScissorRect sc = makeScissorRect(ctx.scissor);
     if (!m_segDraws.empty() && m_segDraws.back().isLine == isLine &&
         m_segDraws.back().scissor.x == sc.x &&
@@ -1321,35 +1291,8 @@ class GSOpenGLBackend final : public GSRasterBackend {
       m_segDraws.push_back({vertStart, vertsNeeded, isLine, sc});
     }
 
-    const bool ate = (ctx.test & 1ull) != 0ull;
-    const uint32_t atst = static_cast<uint32_t>((ctx.test >> 1u) & 7u);
-    const uint32_t afail = static_cast<uint32_t>((ctx.test >> 12u) & 3u);
-    const bool depthWriteDisabled =
-        ctx.zbuf.zmask || (ate && atst == 0u && (afail == 1u || afail == 3u));
-    const uint32_t fbw = std::max<uint32_t>(ctx.frame.fbw, 1u);
-    const uint64_t targetKey =
-        (static_cast<uint64_t>(ctx.frame.fbp) << 0u) ^
-        (static_cast<uint64_t>(fbw) << 10u) ^
-        (static_cast<uint64_t>(ctx.frame.psm) << 18u) ^
-        (static_cast<uint64_t>(ctx.zbuf.zbp) << 26u) ^
-        (static_cast<uint64_t>(ctx.zbuf.psm) << 36u) ^
-        (static_cast<uint64_t>(depthWriteDisabled ? 1u : 0u) << 44u) ^
-        (static_cast<uint64_t>(ctx.scissor.x1) << 45u) ^
-        (static_cast<uint64_t>(ctx.scissor.y1) << 55u);
-    if (targetKey != m_lastTargetKey) {
-      m_lastTargetKey = targetKey;
-      const PageSpan frameSpan =
-          computePageSpan(ctx.frame.fbp * 32u, fbw, ctx.frame.psm, 0u, 0u,
-                          ctx.scissor.x1, ctx.scissor.y1);
-      m_dirtyDrawPages.markSpan(frameSpan);
-      m_segDrawPages.markSpan(frameSpan);
-      if (!depthWriteDisabled) {
-        const PageSpan zSpan =
-            computePageSpan(ctx.zbuf.zbp * 32u, fbw, ctx.zbuf.psm, 0u, 0u,
-                            ctx.scissor.x1, ctx.scissor.y1);
-        m_dirtyDrawPages.markSpan(zSpan);
-        m_segDrawPages.markSpan(zSpan);
-      }
+    if (flushAfter) {
+      flushSegmentOnGlThread();
     }
   }
 
@@ -1388,7 +1331,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
     const PageSpan clutSpan =
         computePageSpan(tex0.cbp, srcW, tex0.cpsm, 0u, 0u, maxX, maxY);
 
-    if (m_segDrawPages.overlapsSpan(clutSpan) ||
+    if (m_segHazards.drawWritePages.overlapsSpan(clutSpan) ||
         m_curClutSlot + 1u >= kGlClutSlots) {
       flushSegmentOnGlThread();
       if (m_curClutSlot + 1u >= kGlClutSlots) {
@@ -1421,7 +1364,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
     op.params[7] = texclut.cov;
     op.params[8] = m_curClutSlot;
     m_segCluts.push_back(op);
-    m_segClutReadPages.markSpan(clutSpan);
+    m_segHazards.clutReadPages.markSpan(clutSpan);
     ++m_statCluts;
   }
 
@@ -1553,10 +1496,11 @@ class GSOpenGLBackend final : public GSRasterBackend {
         m_transfer.trxpos.dsay + m_transfer.trxreg.rrh - 1u);
 
     const bool differentTransfer = (m_transferSeq != m_segLastUploadSeq);
-    if (m_segDrawPages.overlapsSpan(dstSpan) ||
-        m_segTexReadPages.overlapsSpan(dstSpan) ||
-        m_segClutReadPages.overlapsSpan(dstSpan) ||
-        (differentTransfer && m_segUploadPages.overlapsSpan(dstSpan))) {
+    if (m_segHazards.drawWritePages.overlapsSpan(dstSpan) ||
+        m_segHazards.texReadPages.overlapsSpan(dstSpan) ||
+        m_segHazards.clutReadPages.overlapsSpan(dstSpan) ||
+        m_segHazards.zReadPages.overlapsSpan(dstSpan) ||
+        (differentTransfer && m_segHazards.uploadPages.overlapsSpan(dstSpan))) {
       // Save newly-staged upload bytes across the flush!
       const uint32_t bytesLen =
           static_cast<uint32_t>(m_cpuUploadStaging.size()) - srcByteOffset;
@@ -1582,7 +1526,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
     op.params[9] = srcNibbleOffset;
     op.params[10] = std::min<uint32_t>(pixelCount, 1024u);
     m_segUploads.push_back(op);
-    m_segUploadPages.markSpan(dstSpan);
+    m_segHazards.uploadPages.markSpan(dstSpan);
     m_segLastUploadSeq = m_transferSeq;
     ++m_statUploads;
   }
@@ -1956,10 +1900,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
   std::vector<UploadOp> m_segUploads;
   std::vector<ClutOp> m_segCluts;
   std::vector<DrawRange> m_segDraws;
-  PageBitmask m_segUploadPages{};
-  PageBitmask m_segClutReadPages{};
-  PageBitmask m_segTexReadPages{};
-  PageBitmask m_segDrawPages{};
+  SegmentHazardTracker m_segHazards{};
   uint64_t m_transferSeq = 0u;
   uint64_t m_segLastUploadSeq = 0u;
 
@@ -1968,8 +1909,6 @@ class GSOpenGLBackend final : public GSRasterBackend {
   uint32_t m_lastSourceClutSlot = UINT32_MAX;
   GpuDrawState m_lastDrawState{};
   uint32_t m_lastDrawStateIdx = 0u;
-  uint64_t m_lastTargetKey = UINT64_MAX;
-  uint64_t m_lastTexKey = UINT64_MAX;
 
   uint32_t m_curClutSlot = 0u;
   std::array<uint32_t, 2> m_clutCbp{UINT32_MAX, UINT32_MAX};

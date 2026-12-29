@@ -263,4 +263,218 @@ struct PageBitmask {
   }
 };
 
+struct TargetLayout {
+  uint32_t bp = 0u;
+  uint32_t bw = 0u;
+  uint8_t psm = 0u;
+
+  bool operator==(const TargetLayout& other) const {
+    return bp == other.bp && bw == other.bw && psm == other.psm;
+  }
+  bool operator!=(const TargetLayout& other) const {
+    return !(*this == other);
+  }
+};
+
+struct DrawHazardCheck {
+  bool flushBefore = false;
+  bool flushAfter = false;
+};
+
+struct SegmentDrawInfo {
+  TargetLayout frameLayout{};
+  TargetLayout depthLayout{};
+  PageSpan frameSpan{};
+  PageSpan zSpan{};
+  PageSpan texSpan{};
+  uint32_t scx1 = 0u;
+  uint32_t scy1 = 0u;
+  uint32_t tbp0 = 0u;
+  uint32_t tbw = 0u;
+  uint32_t extU = 0u;
+  uint32_t extV = 0u;
+  uint8_t tpsm = 0u;
+  bool tme = false;
+  bool depthRead = false;
+  bool depthWrite = false;
+  bool selfAlias = false;
+};
+
+inline uint32_t clampTextureExtentVk(uint64_t clamp, uint32_t shift,
+                                     uint32_t texSize) {
+  const uint8_t mode = static_cast<uint8_t>((clamp >> (shift * 2u)) & 0x3u);
+  if (mode == 2u) {
+    const uint32_t regMax =
+        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
+    return regMax + 1u;
+  }
+  if (mode == 3u) {
+    const uint32_t regMin =
+        static_cast<uint32_t>((clamp >> (4u + shift * 20u)) & 0x3FFu);
+    const uint32_t regMax =
+        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
+    return (regMin | regMax) + 1u;
+  }
+  return std::max<uint32_t>(texSize, 1u);
+}
+
+// Tracks per-segment VRAM page hazards so RAW, WAR, target-layout aliasing,
+// Z-reads, and self-aliasing feedback draws flush between render passes.
+struct SegmentHazardTracker {
+  PageBitmask uploadPages{};
+  PageBitmask clutReadPages{};
+  PageBitmask texReadPages{};
+  PageBitmask zReadPages{};
+  PageBitmask frameWritePages{};
+  PageBitmask depthWritePages{};
+  PageBitmask drawWritePages{};
+
+  bool segHasFrame = false;
+  bool segHasDepth = false;
+  TargetLayout segFrameLayout{};
+  TargetLayout segDepthLayout{};
+
+  bool hasLast = false;
+  SegmentDrawInfo last{};
+
+  void clear() {
+    uploadPages.clear();
+    clutReadPages.clear();
+    texReadPages.clear();
+    zReadPages.clear();
+    frameWritePages.clear();
+    depthWritePages.clear();
+    drawWritePages.clear();
+    segHasFrame = false;
+    segHasDepth = false;
+    hasLast = false;
+  }
+
+  SegmentDrawInfo classifyDraw(const GSDrawState& st) const {
+    const auto& ctx = st.context;
+    const uint32_t fbw = std::max<uint32_t>(ctx.frame.fbw, 1u);
+    const bool ate = (ctx.test & 1ull) != 0ull;
+    const uint32_t atst = static_cast<uint32_t>((ctx.test >> 1u) & 7u);
+    const uint32_t afail = static_cast<uint32_t>((ctx.test >> 12u) & 3u);
+    const bool zte = ((ctx.test >> 16u) & 1ull) != 0ull;
+    const uint32_t ztst = zte ? static_cast<uint32_t>((ctx.test >> 17u) & 3u)
+                              : 1u;
+
+    SegmentDrawInfo info{};
+    info.frameLayout = {ctx.frame.fbp, fbw, ctx.frame.psm};
+    info.depthLayout = {ctx.zbuf.zbp, fbw, ctx.zbuf.psm};
+    info.scx1 = ctx.scissor.x1;
+    info.scy1 = ctx.scissor.y1;
+    info.tme = st.prim.tme;
+    info.depthRead = (ztst >= 2u);
+    info.depthWrite =
+        !ctx.zbuf.zmask &&
+        !(ate && atst == 0u && (afail == 1u || afail == 3u)) && (ztst != 0u);
+
+    info.frameSpan = computePageSpan(ctx.frame.fbp * 32u, fbw, ctx.frame.psm,
+                                     0u, 0u, info.scx1, info.scy1);
+    if (info.depthRead || info.depthWrite) {
+      info.zSpan = computePageSpan(ctx.zbuf.zbp * 32u, fbw, ctx.zbuf.psm, 0u,
+                                   0u, info.scx1, info.scy1);
+    }
+    if (info.tme) {
+      const auto& tex = ctx.tex0;
+      info.tbp0 = tex.tbp0;
+      info.tbw = std::max<uint8_t>(tex.tbw, 1u);
+      info.tpsm = tex.psm;
+      info.extU = clampTextureExtentVk(ctx.clamp, 0u, st.textureWidth);
+      info.extV = clampTextureExtentVk(ctx.clamp, 1u, st.textureHeight);
+      info.texSpan = computePageSpan(info.tbp0, info.tbw, info.tpsm, 0u, 0u,
+                                     info.extU - 1u, info.extV - 1u);
+    }
+    const bool depthActive = info.depthRead || info.depthWrite;
+    info.selfAlias =
+        (info.tme && spansOverlap(info.texSpan, info.frameSpan)) ||
+        (info.tme && info.depthWrite &&
+         spansOverlap(info.texSpan, info.zSpan)) ||
+        (depthActive && spansOverlap(info.frameSpan, info.zSpan));
+    return info;
+  }
+
+  bool isSameAsLast(const GSDrawState& st) const {
+    if (!hasLast || last.selfAlias) return false;
+    const auto& ctx = st.context;
+    const uint32_t fbw = std::max<uint32_t>(ctx.frame.fbw, 1u);
+    if (last.frameLayout.bp != ctx.frame.fbp || last.frameLayout.bw != fbw ||
+        last.frameLayout.psm != ctx.frame.psm || last.scx1 != ctx.scissor.x1 ||
+        last.scy1 != ctx.scissor.y1 || last.tme != st.prim.tme) {
+      return false;
+    }
+    const bool ate = (ctx.test & 1ull) != 0ull;
+    const uint32_t atst = static_cast<uint32_t>((ctx.test >> 1u) & 7u);
+    const uint32_t afail = static_cast<uint32_t>((ctx.test >> 12u) & 3u);
+    const bool zte = ((ctx.test >> 16u) & 1ull) != 0ull;
+    const uint32_t ztst = zte ? static_cast<uint32_t>((ctx.test >> 17u) & 3u)
+                              : 1u;
+    const bool depthRead = (ztst >= 2u);
+    const bool depthWrite =
+        !ctx.zbuf.zmask &&
+        !(ate && atst == 0u && (afail == 1u || afail == 3u)) && (ztst != 0u);
+    if (depthRead != last.depthRead || depthWrite != last.depthWrite) {
+      return false;
+    }
+    if ((depthRead || depthWrite) &&
+        (last.depthLayout.bp != ctx.zbuf.zbp ||
+         last.depthLayout.psm != ctx.zbuf.psm)) {
+      return false;
+    }
+    if (!st.prim.tme) return true;
+    const auto& tex = ctx.tex0;
+    const uint32_t tbw = std::max<uint8_t>(tex.tbw, 1u);
+    const uint32_t extU = clampTextureExtentVk(ctx.clamp, 0u, st.textureWidth);
+    const uint32_t extV = clampTextureExtentVk(ctx.clamp, 1u, st.textureHeight);
+    return last.tbp0 == tex.tbp0 && last.tbw == tbw && last.tpsm == tex.psm &&
+           last.extU == extU && last.extV == extV;
+  }
+
+  DrawHazardCheck checkDraw(const SegmentDrawInfo& info) const {
+    if (info.selfAlias) {
+      return {true, true};
+    }
+    const bool rawHazard =
+        info.tme && drawWritePages.overlapsSpan(info.texSpan);
+    const bool warHazard =
+        texReadPages.overlapsSpan(info.frameSpan) ||
+        clutReadPages.overlapsSpan(info.frameSpan) ||
+        (info.depthWrite && (texReadPages.overlapsSpan(info.zSpan) ||
+                             clutReadPages.overlapsSpan(info.zSpan)));
+    const bool depthActive = info.depthRead || info.depthWrite;
+    const bool targetLayoutHazard =
+        (segHasFrame && info.frameLayout != segFrameLayout) ||
+        (segHasDepth && depthActive && info.depthLayout != segDepthLayout) ||
+        (depthActive && frameWritePages.overlapsSpan(info.zSpan)) ||
+        depthWritePages.overlapsSpan(info.frameSpan) ||
+        zReadPages.overlapsSpan(info.frameSpan);
+    return {rawHazard || warHazard || targetLayoutHazard, false};
+  }
+
+  void recordDraw(const SegmentDrawInfo& info) {
+    frameWritePages.markSpan(info.frameSpan);
+    drawWritePages.markSpan(info.frameSpan);
+    segHasFrame = true;
+    segFrameLayout = info.frameLayout;
+    if (info.depthWrite) {
+      depthWritePages.markSpan(info.zSpan);
+      drawWritePages.markSpan(info.zSpan);
+    }
+    if (info.depthRead) {
+      zReadPages.markSpan(info.zSpan);
+    }
+    if (info.depthRead || info.depthWrite) {
+      segHasDepth = true;
+      segDepthLayout = info.depthLayout;
+    }
+    if (info.tme) {
+      texReadPages.markSpan(info.texSpan);
+    }
+    last = info;
+    hasLast = true;
+  }
+};
+
 }  // namespace ps2_gs_vk

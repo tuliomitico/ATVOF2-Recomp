@@ -61,23 +61,6 @@ uint16_t encodeFramePixelPSMCT16(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
                                ((a >= 0x40u) ? 0x8000u : 0u));
 }
 
-uint32_t clampTextureExtent(uint64_t clamp, uint32_t shift, uint32_t texSize) {
-  const uint8_t mode = static_cast<uint8_t>((clamp >> (shift * 2u)) & 0x3u);
-  if (mode == 2u) {
-    const uint32_t regMax =
-        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
-    return regMax + 1u;
-  }
-  if (mode == 3u) {
-    const uint32_t regMin =
-        static_cast<uint32_t>((clamp >> (4u + shift * 20u)) & 0x3FFu);
-    const uint32_t regMax =
-        static_cast<uint32_t>((clamp >> (14u + shift * 20u)) & 0x3FFu);
-    return (regMin | regMax) + 1u;
-  }
-  return std::max<uint32_t>(texSize, 1u);
-}
-
 inline bool shouldCullPrimitive(const GSPrimitiveBatch& batch) {
   const uint32_t type = batch.state.prim.type;
   if (type != GS_PRIM_TRIANGLE && type != GS_PRIM_TRISTRIP &&
@@ -881,27 +864,15 @@ class GSVulkanBackend final : public GSRasterBackend {
     ensureSlotCapacityLocked(vertsNeeded, 1u, 0u, 0u);
     beginSlotLocked();
 
-    const auto& ctx = st.context;
-    if (st.prim.tme) {
-      const auto& tex = ctx.tex0;
-      const uint32_t extU = clampTextureExtent(ctx.clamp, 0u, st.textureWidth);
-      const uint32_t extV = clampTextureExtent(ctx.clamp, 1u, st.textureHeight);
-      const uint64_t tkey =
-          (static_cast<uint64_t>(tex.tbp0) << 0u) ^
-          (static_cast<uint64_t>(tex.tbw) << 16u) ^
-          (static_cast<uint64_t>(tex.psm) << 24u) ^
-          (static_cast<uint64_t>(extU) << 32u) ^
-          (static_cast<uint64_t>(extV) << 44u);
-      if (tkey != m_lastTexKey || m_texFlushPending) {
-        const PageSpan texSpan = computePageSpan(
-            tex.tbp0, std::max<uint8_t>(tex.tbw, 1u), tex.psm, 0u, 0u,
-            extU - 1u, extV - 1u);
-        if (m_texFlushPending && m_dirtyDrawPages.overlapsSpan(texSpan)) {
-          flushSegmentLocked();
-        }
-        m_segTexReadPages.markSpan(texSpan);
-        m_lastTexKey = tkey;
+    bool flushAfter = false;
+    if (!m_segHazards.isSameAsLast(st)) {
+      const SegmentDrawInfo info = m_segHazards.classifyDraw(st);
+      const DrawHazardCheck haz = m_segHazards.checkDraw(info);
+      if (haz.flushBefore) {
+        flushSegmentLocked();
       }
+      m_segHazards.recordDraw(info);
+      flushAfter = haz.flushAfter;
     }
 
     uint32_t drawStateIdx = m_lastDrawStateIdx;
@@ -932,6 +903,7 @@ class GSVulkanBackend final : public GSRasterBackend {
     m_vertexCount += vertsNeeded;
     ++m_statPrims;
 
+    const auto& ctx = st.context;
     const VkRect2D sc = makeScissorRect(ctx.scissor);
     if (!m_segDraws.empty() && m_segDraws.back().isLine == isLine &&
         m_segDraws.back().scissor.offset.x == sc.offset.x &&
@@ -944,35 +916,8 @@ class GSVulkanBackend final : public GSRasterBackend {
       m_segDraws.push_back({vertStart, vertsNeeded, isLine, sc});
     }
 
-    const bool ate = (ctx.test & 1ull) != 0ull;
-    const uint32_t atst = static_cast<uint32_t>((ctx.test >> 1u) & 7u);
-    const uint32_t afail = static_cast<uint32_t>((ctx.test >> 12u) & 3u);
-    const bool depthWriteDisabled =
-        ctx.zbuf.zmask || (ate && atst == 0u && (afail == 1u || afail == 3u));
-    const uint32_t fbw = std::max<uint32_t>(ctx.frame.fbw, 1u);
-    const uint64_t targetKey =
-        (static_cast<uint64_t>(ctx.frame.fbp) << 0u) ^
-        (static_cast<uint64_t>(fbw) << 10u) ^
-        (static_cast<uint64_t>(ctx.frame.psm) << 18u) ^
-        (static_cast<uint64_t>(ctx.zbuf.zbp) << 26u) ^
-        (static_cast<uint64_t>(ctx.zbuf.psm) << 36u) ^
-        (static_cast<uint64_t>(depthWriteDisabled ? 1u : 0u) << 44u) ^
-        (static_cast<uint64_t>(ctx.scissor.x1) << 45u) ^
-        (static_cast<uint64_t>(ctx.scissor.y1) << 55u);
-    if (targetKey != m_lastTargetKey) {
-      m_lastTargetKey = targetKey;
-      const PageSpan frameSpan =
-          computePageSpan(ctx.frame.fbp * 32u, fbw, ctx.frame.psm, 0u, 0u,
-                          ctx.scissor.x1, ctx.scissor.y1);
-      m_dirtyDrawPages.markSpan(frameSpan);
-      m_segDrawPages.markSpan(frameSpan);
-      if (!depthWriteDisabled) {
-        const PageSpan zSpan =
-            computePageSpan(ctx.zbuf.zbp * 32u, fbw, ctx.zbuf.psm, 0u, 0u,
-                            ctx.scissor.x1, ctx.scissor.y1);
-        m_dirtyDrawPages.markSpan(zSpan);
-        m_segDrawPages.markSpan(zSpan);
-      }
+    if (flushAfter) {
+      flushSegmentLocked();
     }
   }
 
@@ -1014,7 +959,7 @@ class GSVulkanBackend final : public GSRasterBackend {
     const PageSpan clutSpan =
         computePageSpan(tex0.cbp, srcW, tex0.cpsm, 0u, 0u, maxX, maxY);
 
-    if (m_segDrawPages.overlapsSpan(clutSpan)) {
+    if (m_segHazards.drawWritePages.overlapsSpan(clutSpan)) {
       flushSegmentLocked();
     }
 
@@ -1039,7 +984,7 @@ class GSVulkanBackend final : public GSRasterBackend {
     }
     ops[m_clutOpsCount++] = op;
     ++m_segClutsCount;
-    m_segClutReadPages.markSpan(clutSpan);
+    m_segHazards.clutReadPages.markSpan(clutSpan);
     ++m_statCluts;
   }
 
@@ -1428,13 +1373,8 @@ class GSVulkanBackend final : public GSRasterBackend {
     m_segDraws.clear();
     m_segClutsStart = 0u;
     m_segClutsCount = 0u;
-    m_segUploadPages.clear();
-    m_segClutReadPages.clear();
-    m_segTexReadPages.clear();
-    m_segDrawPages.clear();
+    m_segHazards.clear();
     m_segLastUploadSeq = 0u;
-    m_lastTargetKey = UINT64_MAX;
-    m_lastTexKey = UINT64_MAX;
   }
 
   void resetTrackingLocked() {
@@ -1511,6 +1451,10 @@ class GSVulkanBackend final : public GSRasterBackend {
     m_localClutOffset = 0u;
     m_curClutSlot = m_curSlot * kClutsPerFrame;
     if (prevClutSlot != m_curClutSlot) {
+      emitBarrierLocked(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                        VK_ACCESS_2_TRANSFER_READ_BIT);
       VkBufferCopy cpy{};
       cpy.srcOffset =
           static_cast<VkDeviceSize>(prevClutSlot) * kHwClutWords * 4u;
@@ -1805,10 +1749,11 @@ class GSVulkanBackend final : public GSRasterBackend {
         m_transfer.trxpos.dsay + m_transfer.trxreg.rrh - 1u);
 
     const bool differentTransfer = (m_transferSeq != m_segLastUploadSeq);
-    if (m_segDrawPages.overlapsSpan(dstSpan) ||
-        m_segTexReadPages.overlapsSpan(dstSpan) ||
-        m_segClutReadPages.overlapsSpan(dstSpan) ||
-        (differentTransfer && m_segUploadPages.overlapsSpan(dstSpan))) {
+    if (m_segHazards.drawWritePages.overlapsSpan(dstSpan) ||
+        m_segHazards.texReadPages.overlapsSpan(dstSpan) ||
+        m_segHazards.clutReadPages.overlapsSpan(dstSpan) ||
+        m_segHazards.zReadPages.overlapsSpan(dstSpan) ||
+        (differentTransfer && m_segHazards.uploadPages.overlapsSpan(dstSpan))) {
       flushSegmentLocked();
     }
 
@@ -1825,7 +1770,7 @@ class GSVulkanBackend final : public GSRasterBackend {
     pc.srcNibbleOffset = srcNibbleOffset;
 
     m_segUploads.push_back(pc);
-    m_segUploadPages.markSpan(dstSpan);
+    m_segHazards.uploadPages.markSpan(dstSpan);
     m_segLastUploadSeq = m_transferSeq;
     ++m_statUploads;
   }
@@ -2210,10 +2155,7 @@ class GSVulkanBackend final : public GSRasterBackend {
   std::vector<DrawRange> m_segDraws;
   uint32_t m_segClutsStart = 0u;
   uint32_t m_segClutsCount = 0u;
-  PageBitmask m_segUploadPages{};
-  PageBitmask m_segClutReadPages{};
-  PageBitmask m_segTexReadPages{};
-  PageBitmask m_segDrawPages{};
+  SegmentHazardTracker m_segHazards{};
   uint64_t m_transferSeq = 0u;
   uint64_t m_segLastUploadSeq = 0u;
 
@@ -2222,8 +2164,6 @@ class GSVulkanBackend final : public GSRasterBackend {
   uint32_t m_lastSourceClutSlot = UINT32_MAX;
   GpuDrawState m_lastDrawState{};
   uint32_t m_lastDrawStateIdx = 0u;
-  uint64_t m_lastTargetKey = UINT64_MAX;
-  uint64_t m_lastTexKey = UINT64_MAX;
 
   uint32_t m_localClutOffset = 0u;
   uint32_t m_curClutSlot = 0u;
