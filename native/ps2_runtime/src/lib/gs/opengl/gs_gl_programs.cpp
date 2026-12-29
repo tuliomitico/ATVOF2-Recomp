@@ -1,5 +1,6 @@
 #include "gs_gl_programs.h"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -13,33 +14,28 @@ namespace {
 std::string buildInterlockPreamble(InterlockMode mode) {
   switch (mode) {
     case InterlockMode::Arb:
-      return "#version 420 core\n"
+      return "#version 430 core\n"
              "#extension GL_ARB_fragment_shader_interlock : require\n"
              "layout(pixel_interlock_ordered) in;\n"
              "#define GS_BEGIN_INTERLOCK() beginInvocationInterlockARB()\n"
              "#define GS_END_INTERLOCK() endInvocationInterlockARB()\n";
     case InterlockMode::Nv:
-      return "#version 420 core\n"
+      return "#version 430 core\n"
              "#extension GL_NV_fragment_shader_interlock : require\n"
              "layout(pixel_interlock_ordered) in;\n"
              "#define GS_BEGIN_INTERLOCK() beginInvocationInterlockNV()\n"
              "#define GS_END_INTERLOCK() endInvocationInterlockNV()\n";
     case InterlockMode::Intel:
-      return "#version 420 core\n"
+      return "#version 430 core\n"
              "#extension GL_INTEL_fragment_shader_ordering : require\n"
              "#define GS_BEGIN_INTERLOCK() beginFragmentShaderOrderingINTEL()\n"
              "#define GS_END_INTERLOCK()\n";
     case InterlockMode::Disabled:
     default:
-      return "#version 420 core\n"
+      return "#version 430 core\n"
              "#define GS_BEGIN_INTERLOCK()\n"
              "#define GS_END_INTERLOCK()\n";
   }
-}
-
-std::string wrapFrag(const char* body) {
-  return std::string("#version 420 core\n") + shaders::kVramCommon + "\n" +
-         body;
 }
 
 }  // namespace
@@ -65,8 +61,10 @@ GLuint GlPrograms::compileShader(const GlProcs& gl, GLenum type,
   return sh;
 }
 
-bool GlPrograms::buildProgram(const GlProcs& gl, const std::string& vertSrc,
-                              const std::string& fragSrc, GlProgram& outProg) {
+bool GlPrograms::buildGraphicsProgram(const GlProcs& gl,
+                                      const std::string& vertSrc,
+                                      const std::string& fragSrc,
+                                      GlProgram& outProg) {
   GLuint vs = compileShader(gl, GL_VERTEX_SHADER, vertSrc);
   GLuint fs = compileShader(gl, GL_FRAGMENT_SHADER, fragSrc);
   if (vs == 0u || fs == 0u) {
@@ -98,36 +96,67 @@ bool GlPrograms::buildProgram(const GlProcs& gl, const std::string& vertSrc,
   return true;
 }
 
+bool GlPrograms::buildComputeProgram(const GlProcs& gl, const char* header,
+                                     const char* body, GlProgram& outProg) {
+  const std::string src =
+      std::string(header) + shaders::kVramCommon + "\n" + body;
+  GLuint cs = compileShader(gl, GL_COMPUTE_SHADER, src);
+  if (cs == 0u) return false;
+
+  GLuint prog = gl.CreateProgram();
+  gl.AttachShader(prog, cs);
+  gl.LinkProgram(prog);
+  gl.DeleteShader(cs);
+
+  GLint ok = 0;
+  gl.GetProgramiv(prog, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    GLint len = 0;
+    gl.GetProgramiv(prog, GL_INFO_LOG_LENGTH, &len);
+    std::vector<char> log(static_cast<size_t>(std::max(len, 1)), '\0');
+    if (len > 1) gl.GetProgramInfoLog(prog, len, nullptr, log.data());
+    std::cerr << "[GS-GL] compute program link error: " << log.data()
+              << std::endl;
+    gl.DeleteProgram(prog);
+    return false;
+  }
+  outProg.id = prog;
+  outProg.uParams = gl.GetUniformLocation(prog, "u_p");
+  outProg.uInvRenderSize = -1;
+  return true;
+}
+
 bool GlPrograms::initialize(const GlContext& ctx) {
   const GlProcs& gl = ctx.gl();
   const std::string rasterFrag = buildInterlockPreamble(ctx.interlockMode()) +
+                                 shaders::kRasterFragBindings + "\n" +
                                  shaders::kVramCommon + "\n" +
                                  shaders::kRasterFragBody;
-  if (!buildProgram(gl, shaders::kRasterVert, rasterFrag, m_raster)) {
+  if (!buildGraphicsProgram(gl, shaders::kRasterVert, rasterFrag, m_raster)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert, wrapFrag(shaders::kUploadFragBody),
-                    m_upload)) {
+  if (!buildComputeProgram(gl, shaders::kUploadCompHeader,
+                           shaders::kUploadCompBody, m_upload)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert,
-                    wrapFrag(shaders::kClutLoadFragBody), m_clutLoad)) {
+  if (!buildComputeProgram(gl, shaders::kClutLoadCompHeader,
+                           shaders::kClutLoadCompBody, m_clutLoad)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert, wrapFrag(shaders::kBlitL2LFragBody),
-                    m_blitL2L)) {
+  if (!buildComputeProgram(gl, shaders::kBlitL2LCompHeader,
+                           shaders::kBlitL2LCompBody, m_blitL2L)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert, wrapFrag(shaders::kClearFragBody),
-                    m_clear)) {
+  if (!buildComputeProgram(gl, shaders::kClearCompHeader,
+                           shaders::kClearCompBody, m_clear)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert, wrapFrag(shaders::kPresentFragBody),
-                    m_present)) {
+  if (!buildComputeProgram(gl, shaders::kPresentCompHeader,
+                           shaders::kPresentCompBody, m_present)) {
     return false;
   }
-  if (!buildProgram(gl, shaders::kQuadVert,
-                    wrapFrag(shaders::kReadbackL2HFragBody), m_readbackL2H)) {
+  if (!buildComputeProgram(gl, shaders::kReadbackL2HCompHeader,
+                           shaders::kReadbackL2HCompBody, m_readbackL2H)) {
     return false;
   }
   return true;

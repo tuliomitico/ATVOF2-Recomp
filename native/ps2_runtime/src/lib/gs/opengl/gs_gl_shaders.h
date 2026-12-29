@@ -2,18 +2,10 @@
 
 namespace ps2_gs_gl::shaders {
 
-inline constexpr const char* kQuadVert = R"GLSL(
-#version 420 core
-void main() {
-    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
-                  (gl_VertexID == 2) ? 3.0 : -1.0);
-    gl_Position = vec4(p, 0.0, 1.0);
-}
-)GLSL";
-
+// Shared PS2 GS VRAM swizzle (zero-LUT pure bit-op formulas), pixel storage,
+// CLUT, and color-conversion helpers targeting OpenGL 4.3 Core SSBOs.
+// Expects binding 0: layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
 inline constexpr const char* kVramCommon = R"GLSL(
-layout(binding = 0, r32ui) coherent uniform uimageBuffer u_vram;
-
 const uint GS_PSM_CT32  = 0u;
 const uint GS_PSM_CT24  = 1u;
 const uint GS_PSM_CT16  = 2u;
@@ -102,19 +94,11 @@ uint addrT4Nib(uint bp, uint bw, uint x, uint y) {
     return ((page << 14u) + (blk << 9u) + colT4(x & 31u, y & 15u)) & 0x7FFFFFu;
 }
 
-uint vramLoadWord(uint wordIdx) {
-    return imageLoad(u_vram, int(wordIdx)).r;
-}
-
-void vramStoreWord(uint wordIdx, uint val) {
-    imageStore(u_vram, int(wordIdx), uvec4(val, 0u, 0u, 0u));
-}
-
 void vramWriteMaskedAtomic(uint wordIdx, uint mask, uint valueShifted) {
-    uint cur = vramLoadWord(wordIdx);
+    uint cur = vram[wordIdx];
     for (int iter = 0; iter < 64; ++iter) {
         uint next = (cur & ~mask) | (valueShifted & mask);
-        uint prev = imageAtomicCompSwap(u_vram, int(wordIdx), cur, next);
+        uint prev = atomicCompSwap(vram[wordIdx], cur, next);
         if (prev == cur) break;
         cur = prev;
     }
@@ -122,42 +106,42 @@ void vramWriteMaskedAtomic(uint wordIdx, uint mask, uint valueShifted) {
 
 uint vramReadPsm(uint psm, uint bp, uint bw, uint x, uint y) {
     if (psm == GS_PSM_CT32) {
-        return vramLoadWord(addrC32(bp, bw, x, y) >> 2u);
+        return vram[addrC32(bp, bw, x, y) >> 2u];
     } else if (psm == GS_PSM_CT24) {
-        return vramLoadWord(addrC32(bp, bw, x, y) >> 2u) & 0x00FFFFFFu;
+        return vram[addrC32(bp, bw, x, y) >> 2u] & 0x00FFFFFFu;
     } else if (psm == GS_PSM_Z32) {
-        return vramLoadWord(addrZ32(bp, bw, x, y) >> 2u);
+        return vram[addrZ32(bp, bw, x, y) >> 2u];
     } else if (psm == GS_PSM_Z24) {
-        return vramLoadWord(addrZ32(bp, bw, x, y) >> 2u) & 0x00FFFFFFu;
+        return vram[addrZ32(bp, bw, x, y) >> 2u] & 0x00FFFFFFu;
     } else if (psm == GS_PSM_CT16 || psm == GS_PSM_CT16S || psm == GS_PSM_Z16 || psm == GS_PSM_Z16S) {
         uint ba = addr16Family(psm, bp, bw, x, y);
         uint sh = (ba & 2u) * 8u;
-        return (vramLoadWord(ba >> 2u) >> sh) & 0xFFFFu;
+        return (vram[ba >> 2u] >> sh) & 0xFFFFu;
     } else if (psm == GS_PSM_T8) {
         uint ba = addrT8(bp, bw, x, y);
         uint sh = (ba & 3u) * 8u;
-        return (vramLoadWord(ba >> 2u) >> sh) & 0xFFu;
+        return (vram[ba >> 2u] >> sh) & 0xFFu;
     } else if (psm == GS_PSM_T4) {
         uint nib = addrT4Nib(bp, bw, x, y);
         uint sh = (nib & 7u) * 4u;
-        return (vramLoadWord(nib >> 3u) >> sh) & 0x0Fu;
+        return (vram[nib >> 3u] >> sh) & 0x0Fu;
     } else if (psm == GS_PSM_T8H) {
-        return (vramLoadWord(addrC32(bp, bw, x, y) >> 2u) >> 24u) & 0xFFu;
+        return (vram[addrC32(bp, bw, x, y) >> 2u] >> 24u) & 0xFFu;
     } else if (psm == GS_PSM_T4HL) {
-        return (vramLoadWord(addrC32(bp, bw, x, y) >> 2u) >> 24u) & 0x0Fu;
+        return (vram[addrC32(bp, bw, x, y) >> 2u] >> 24u) & 0x0Fu;
     } else if (psm == GS_PSM_T4HH) {
-        return (vramLoadWord(addrC32(bp, bw, x, y) >> 2u) >> 28u) & 0x0Fu;
+        return (vram[addrC32(bp, bw, x, y) >> 2u] >> 28u) & 0x0Fu;
     }
     return 0xFFFF00FFu;
 }
 
 void vramWritePsm(uint psm, uint bp, uint bw, uint x, uint y, uint val) {
     if (psm == GS_PSM_CT32) {
-        vramStoreWord(addrC32(bp, bw, x, y) >> 2u, val);
+        vram[addrC32(bp, bw, x, y) >> 2u] = val;
     } else if (psm == GS_PSM_CT24) {
         vramWriteMaskedAtomic(addrC32(bp, bw, x, y) >> 2u, 0x00FFFFFFu, val);
     } else if (psm == GS_PSM_Z32) {
-        vramStoreWord(addrZ32(bp, bw, x, y) >> 2u, val);
+        vram[addrZ32(bp, bw, x, y) >> 2u] = val;
     } else if (psm == GS_PSM_Z24) {
         vramWriteMaskedAtomic(addrZ32(bp, bw, x, y) >> 2u, 0x00FFFFFFu, val);
     } else if (psm == GS_PSM_CT16 || psm == GS_PSM_CT16S || psm == GS_PSM_Z16 || psm == GS_PSM_Z16S) {
@@ -218,18 +202,24 @@ uint swizzleClutIndexCsm1(uint idx) {
 }
 )GLSL";
 
-inline constexpr const char* kUploadFragBody = R"GLSL(
-layout(binding = 4) uniform usamplerBuffer u_uploadStaging;
-uniform uint u_p[11]; // dbp,dbw,dpsm,dsax,dsay,rrw,startPixel,pixelCount,srcByteOffset,srcNibbleOffset,rectW
+inline constexpr const char* kUploadCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 5) readonly buffer UploadBuf { uint uploadWords[]; };
+)GLSL";
+
+inline constexpr const char* kUploadCompBody = R"GLSL(
+uniform uint u_p[10]; // dbp,dbw,dpsm,dsax,dsay,rrw,startPixel,pixelCount,srcByteOffset,srcNibbleOffset
 
 uint readSrcByte(uint byteIdx) {
-    uint w = texelFetch(u_uploadStaging, int(byteIdx >> 2u)).r;
+    uint w = uploadWords[byteIdx >> 2u];
     return (w >> ((byteIdx & 3u) * 8u)) & 0xFFu;
 }
 
 void main() {
-    uint idx = uint(gl_FragCoord.y) * u_p[10] + uint(gl_FragCoord.x);
-    if (idx >= u_p[7]) discard;
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= u_p[7]) return;
 
     uint dbp = u_p[0], dbw = u_p[1], dpsm = u_p[2];
     uint dsax = u_p[3], dsay = u_p[4], rrw = u_p[5];
@@ -243,7 +233,7 @@ void main() {
     if (dpsm == GS_PSM_CT32 || dpsm == GS_PSM_Z32) {
         uint bo = srcByteOffset + idx * 4u;
         if ((bo & 3u) == 0u) {
-            val = texelFetch(u_uploadStaging, int(bo >> 2u)).r;
+            val = uploadWords[bo >> 2u];
         } else {
             val = readSrcByte(bo) | (readSrcByte(bo + 1u) << 8u) |
                   (readSrcByte(bo + 2u) << 16u) | (readSrcByte(bo + 3u) << 24u);
@@ -268,71 +258,105 @@ void main() {
 }
 )GLSL";
 
-inline constexpr const char* kClutLoadFragBody = R"GLSL(
-layout(binding = 1, r32ui) coherent uniform uimageBuffer u_clutSnapshots;
-uniform uint u_p[9]; // cbp,cpsm,csm,csa,sourcePsm,cbw,cou,cov,dstSlot
+inline constexpr const char* kClutLoadCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-void writeSnapU16(uint slot, uint entryIdx, uint val16) {
-    uint wordIdx = slot * 256u + (entryIdx >> 1u);
-    uint sh = (entryIdx & 1u) * 16u;
-    uint mask = 0xFFFFu << sh;
-    uint cur = imageLoad(u_clutSnapshots, int(wordIdx)).r;
-    for (int iter = 0; iter < 64; ++iter) {
-        uint next = (cur & ~mask) | ((val16 & 0xFFFFu) << sh);
-        uint prev = imageAtomicCompSwap(u_clutSnapshots, int(wordIdx), cur, next);
-        if (prev == cur) break;
-        cur = prev;
-    }
-}
+struct ClutLoadOp {
+    uint cbp;
+    uint cpsm;
+    uint csm;
+    uint csa;
+    uint sourcePsm;
+    uint cbw;
+    uint cou;
+    uint cov;
+    uint dstSlot;
+};
+
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 2) coherent buffer HwClutBuf { uint hwClut[]; };
+layout(std430, binding = 3) writeonly buffer ClutSnapBuf { uint clutSnapshots[]; };
+layout(std430, binding = 7) readonly buffer ClutOpsBuf { ClutLoadOp ops[]; };
+)GLSL";
+
+inline constexpr const char* kClutLoadCompBody = R"GLSL(
+uniform uint u_p[2]; // opStart, opCount
+
+// Unpacked 512 x uint16 in shared memory: eliminates atomicCompSwap contention.
+shared uint s_hwClut16[512];
 
 void main() {
-    uint entry = uint(gl_FragCoord.x);
-    uint cbp = u_p[0], cpsm = u_p[1], csm = u_p[2], csa = u_p[3];
-    uint sourcePsm = u_p[4], cbw = u_p[5], cou = u_p[6], cov = u_p[7], dstSlot = u_p[8];
+    uint entry = gl_LocalInvocationID.x;
+    uint initWord = hwClut[entry];
+    s_hwClut16[entry * 2u]      = initWord & 0xFFFFu;
+    s_hwClut16[entry * 2u + 1u] = (initWord >> 16u) & 0xFFFFu;
+    barrier();
 
-    bool fourBit = (sourcePsm == GS_PSM_T4 || sourcePsm == GS_PSM_T4HL || sourcePsm == GS_PSM_T4HH);
-    bool sixteenBit = (cpsm == GS_PSM_CT16 || cpsm == GS_PSM_CT16S);
-    bool thirtyTwoBit = (cpsm == GS_PSM_CT32 || cpsm == GS_PSM_CT24);
-    uint entryCount = fourBit ? 16u : 256u;
-    uint csaMask = sixteenBit ? 0x1Fu : 0x0Fu;
-    uint dstBase = (csa & csaMask) << 4u;
-    bool loadCsm1Suffix = (csm == 0u) && thirtyTwoBit && !fourBit;
-    uint firstEntry = loadCsm1Suffix ? dstBase : 0u;
+    uint opStart = u_p[0];
+    uint opCount = u_p[1];
+    for (uint i = 0u; i < opCount; ++i) {
+        ClutLoadOp op = ops[opStart + i];
+        bool fourBit = (op.sourcePsm == GS_PSM_T4 || op.sourcePsm == GS_PSM_T4HL || op.sourcePsm == GS_PSM_T4HH);
+        bool sixteenBit = (op.cpsm == GS_PSM_CT16 || op.cpsm == GS_PSM_CT16S);
+        bool thirtyTwoBit = (op.cpsm == GS_PSM_CT32 || op.cpsm == GS_PSM_CT24);
 
-    if (!(sixteenBit || thirtyTwoBit) || entry < firstEntry || entry >= entryCount) {
-        discard;
+        uint entryCount = fourBit ? 16u : 256u;
+        uint csaMask = sixteenBit ? 0x1Fu : 0x0Fu;
+        uint dstBase = (op.csa & csaMask) << 4u;
+        bool loadCsm1Suffix = (op.csm == 0u) && thirtyTwoBit && !fourBit;
+        uint firstEntry = loadCsm1Suffix ? dstBase : 0u;
+
+        if ((sixteenBit || thirtyTwoBit) && entry >= firstEntry && entry < entryCount) {
+            uint sx = 0u;
+            uint sy = 0u;
+            uint sw = 1u;
+            if (op.csm == 0u) {
+                uint srcIdx = swizzleClutIndexCsm1(entry);
+                sx = srcIdx & 0x0Fu;
+                sy = srcIdx >> 4u;
+            } else {
+                sw = (op.cbw != 0u) ? op.cbw : 1u;
+                sx = (op.cou << 4u) + entry;
+                sy = op.cov;
+            }
+            uint raw = vramReadPsm(op.cpsm, op.cbp, sw, sx, sy);
+            uint dst = (loadCsm1Suffix ? entry : (dstBase + entry)) & (sixteenBit ? 0x1FFu : 0x0FFu);
+            if (sixteenBit) {
+                s_hwClut16[dst] = raw & 0xFFFFu;
+            } else {
+                s_hwClut16[dst]        = raw & 0xFFFFu;
+                s_hwClut16[dst + 256u] = (raw >> 16u) & 0xFFFFu;
+            }
+        }
+        barrier();
+
+        clutSnapshots[op.dstSlot * 256u + entry] =
+            (s_hwClut16[entry * 2u] & 0xFFFFu) |
+            ((s_hwClut16[entry * 2u + 1u] & 0xFFFFu) << 16u);
+        barrier();
     }
 
-    uint sx = 0u, sy = 0u, sw = 1u;
-    if (csm == 0u) {
-        uint srcIdx = swizzleClutIndexCsm1(entry);
-        sx = srcIdx & 0x0Fu;
-        sy = srcIdx >> 4u;
-    } else {
-        sw = (cbw != 0u) ? cbw : 1u;
-        sx = (cou << 4u) + entry;
-        sy = cov;
-    }
-    uint raw = vramReadPsm(cpsm, cbp, sw, sx, sy);
-    uint dst = (loadCsm1Suffix ? entry : (dstBase + entry)) & (sixteenBit ? 0x1FFu : 0x0FFu);
-    if (sixteenBit) {
-        writeSnapU16(dstSlot, dst, raw & 0xFFFFu);
-    } else {
-        writeSnapU16(dstSlot, dst, raw & 0xFFFFu);
-        writeSnapU16(dstSlot, dst + 256u, (raw >> 16u) & 0xFFFFu);
-    }
+    hwClut[entry] = (s_hwClut16[entry * 2u] & 0xFFFFu) |
+                    ((s_hwClut16[entry * 2u + 1u] & 0xFFFFu) << 16u);
 }
 )GLSL";
 
-inline constexpr const char* kBlitL2LFragBody = R"GLSL(
-layout(binding = 1, r32ui) coherent uniform uimageBuffer u_scratch;
+inline constexpr const char* kBlitL2LCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 1) coherent buffer ScratchBuf { uint scratch[]; };
+)GLSL";
+
+inline constexpr const char* kBlitL2LCompBody = R"GLSL(
 uniform uint u_p[14]; // sbp,sbw,spsm,ssax,ssay,dbp,dbw,dpsm,dsax,dsay,rrw,rrh,dir,mode
 
 void main() {
-    uint lx = uint(gl_FragCoord.x);
-    uint ly = uint(gl_FragCoord.y);
+    uint lx = gl_GlobalInvocationID.x;
+    uint ly = gl_GlobalInvocationID.y;
     uint rrw = u_p[10], rrh = u_p[11], dir = u_p[12], mode = u_p[13];
-    if (lx >= rrw || ly >= rrh) discard;
+    if (lx >= rrw || ly >= rrh) return;
 
     uint x = ((dir & 2u) != 0u) ? (rrw - lx - 1u) : lx;
     uint y = ((dir & 1u) != 0u) ? (rrh - ly - 1u) : ly;
@@ -342,22 +366,26 @@ void main() {
         uint val = vramReadPsm(u_p[2], u_p[0], u_p[1], x + u_p[3], y + u_p[4]);
         vramWritePsm(u_p[7], u_p[5], u_p[6], x + u_p[8], y + u_p[9], val);
     } else if (mode == 1u) {
-        uint val = vramReadPsm(u_p[2], u_p[0], u_p[1], x + u_p[3], y + u_p[4]);
-        imageStore(u_scratch, int(flatIdx), uvec4(val, 0u, 0u, 0u));
+        scratch[flatIdx] = vramReadPsm(u_p[2], u_p[0], u_p[1], x + u_p[3], y + u_p[4]);
     } else {
-        uint val = imageLoad(u_scratch, int(flatIdx)).r;
-        vramWritePsm(u_p[7], u_p[5], u_p[6], x + u_p[8], y + u_p[9], val);
+        vramWritePsm(u_p[7], u_p[5], u_p[6], x + u_p[8], y + u_p[9], scratch[flatIdx]);
     }
 }
 )GLSL";
 
-inline constexpr const char* kClearFragBody = R"GLSL(
+inline constexpr const char* kClearCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+)GLSL";
+
+inline constexpr const char* kClearCompBody = R"GLSL(
 uniform uint u_p[9]; // fbp,fbw,fpsm,fbmsk,x0,y0,x1,y1,sourcePixel
 
 void main() {
-    uint x = u_p[4] + uint(gl_FragCoord.x);
-    uint y = u_p[5] + uint(gl_FragCoord.y);
-    if (x > u_p[6] || y > u_p[7]) discard;
+    uint x = u_p[4] + gl_GlobalInvocationID.x;
+    uint y = u_p[5] + gl_GlobalInvocationID.y;
+    if (x > u_p[6] || y > u_p[7]) return;
 
     uint pixel = u_p[8];
     uint fpsm = u_p[2];
@@ -372,8 +400,14 @@ void main() {
 }
 )GLSL";
 
-inline constexpr const char* kPresentFragBody = R"GLSL(
-layout(binding = 1, r32ui) writeonly uniform uimageBuffer u_presentOut;
+inline constexpr const char* kPresentCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 6) writeonly buffer PresentBuf { uint presentPixels[]; };
+)GLSL";
+
+inline constexpr const char* kPresentCompBody = R"GLSL(
 uniform uint u_p[14];
 
 const uint kHostFrameWidth = 640u;
@@ -408,9 +442,9 @@ uint blendChannel(uint src, uint dst, uint factor) {
 }
 
 void main() {
-    uint x = uint(gl_FragCoord.x);
-    uint y = uint(gl_FragCoord.y);
-    if (x >= u_p[0] || y >= u_p[1]) discard;
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= u_p[0] || y >= u_p[1]) return;
 
     uint crtFlags = u_p[2];
     uint pmodeAlpBgRgb = u_p[3];
@@ -459,29 +493,35 @@ void main() {
         outColor.a = 255u;
     }
 
-    uint packedColor = (outColor.r & 0xFFu) |
-                       ((outColor.g & 0xFFu) << 8u) |
-                       ((outColor.b & 0xFFu) << 16u) |
-                       (0xFFu << 24u);
-    imageStore(u_presentOut, int(y * kHostFrameWidth + x), uvec4(packedColor, 0u, 0u, 0u));
+    presentPixels[y * kHostFrameWidth + x] =
+        (outColor.r & 0xFFu) |
+        ((outColor.g & 0xFFu) << 8u) |
+        ((outColor.b & 0xFFu) << 16u) |
+        (0xFFu << 24u);
 }
 )GLSL";
 
-inline constexpr const char* kReadbackL2HFragBody = R"GLSL(
-layout(binding = 1, r32ui) writeonly uniform uimageBuffer u_outPixels;
+inline constexpr const char* kReadbackL2HCompHeader = R"GLSL(
+#version 430 core
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 6) writeonly buffer ReadbackBuf { uint outPixels[]; };
+)GLSL";
+
+inline constexpr const char* kReadbackL2HCompBody = R"GLSL(
 uniform uint u_p[7]; // sbp,sbw,spsm,ssax,ssay,rrw,rrh
 
 void main() {
-    uint x = uint(gl_FragCoord.x);
-    uint y = uint(gl_FragCoord.y);
-    if (x >= u_p[5] || y >= u_p[6]) discard;
-    uint val = vramReadPsm(u_p[2], u_p[0], u_p[1], u_p[3] + x, u_p[4] + y);
-    imageStore(u_outPixels, int(y * u_p[5] + x), uvec4(val, 0u, 0u, 0u));
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= u_p[5] || y >= u_p[6]) return;
+    outPixels[y * u_p[5] + x] =
+        vramReadPsm(u_p[2], u_p[0], u_p[1], u_p[3] + x, u_p[4] + y);
 }
 )GLSL";
 
 inline constexpr const char* kRasterVert = R"GLSL(
-#version 420 core
+#version 430 core
 
 uniform vec2 u_invRenderSize;
 
@@ -518,17 +558,7 @@ void main() {
 }
 )GLSL";
 
-inline constexpr const char* kRasterFragBody = R"GLSL(
-layout(binding = 2) uniform usamplerBuffer u_drawStates;
-layout(binding = 3) uniform usamplerBuffer u_clutSnapshots;
-
-noperspective in vec3 v_stq;
-noperspective in vec4 v_rgba;
-noperspective in float v_zDelta;
-noperspective in float v_fog;
-flat in uint v_zBase;
-flat in uint v_drawId;
-
+inline constexpr const char* kRasterFragBindings = R"GLSL(
 struct GpuDrawState {
     uint fbpFbwFpsm;
     uint fbmsk;
@@ -543,30 +573,23 @@ struct GpuDrawState {
     uint clampU;
     uint clampV;
     uint clutSlot;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 
-GpuDrawState fetchDrawState(uint drawId) {
-    int base = int(drawId * 4u);
-    uvec4 w0 = texelFetch(u_drawStates, base + 0);
-    uvec4 w1 = texelFetch(u_drawStates, base + 1);
-    uvec4 w2 = texelFetch(u_drawStates, base + 2);
-    uvec4 w3 = texelFetch(u_drawStates, base + 3);
-    GpuDrawState st;
-    st.fbpFbwFpsm   = w0.x;
-    st.fbmsk        = w0.y;
-    st.zbpZpsmFlags = w0.z;
-    st.scissorXY0   = w0.w;
-    st.scissorXY1   = w1.x;
-    st.testLo       = w1.y;
-    st.alphaFogRG   = w1.z;
-    st.fogBTexaClut = w1.w;
-    st.tex0Geom     = w2.x;
-    st.texSize      = w2.y;
-    st.clampU       = w2.z;
-    st.clampV       = w2.w;
-    st.clutSlot     = w3.x;
-    return st;
-}
+layout(std430, binding = 0) coherent buffer VramBuf { uint vram[]; };
+layout(std430, binding = 3) readonly buffer ClutSnapBuf { uint clutSnapshots[]; };
+layout(std430, binding = 4) readonly buffer DrawStateBuf { GpuDrawState states[]; };
+)GLSL";
+
+inline constexpr const char* kRasterFragBody = R"GLSL(
+noperspective in vec3 v_stq;
+noperspective in vec4 v_rgba;
+noperspective in float v_zDelta;
+noperspective in float v_fog;
+flat in uint v_zBase;
+flat in uint v_drawId;
 
 int wrapTexCoord(int coord, int texSize, uint mode, uint rMin, uint rMax) {
     if (mode == 0u) return int(uint(coord) & uint(texSize - 1));
@@ -576,7 +599,7 @@ int wrapTexCoord(int coord, int texSize, uint mode, uint rMin, uint rMax) {
 }
 
 uint readClutU16(uint slot, uint idx) {
-    uint w = texelFetch(u_clutSnapshots, int(slot * 256u + (idx >> 1u))).r;
+    uint w = clutSnapshots[slot * 256u + (idx >> 1u)];
     return (w >> ((idx & 1u) * 16u)) & 0xFFFFu;
 }
 
@@ -710,7 +733,7 @@ int pickBlendRgb(uint sel, int cs, int cd) {
 }
 
 void main() {
-    GpuDrawState st = fetchDrawState(v_drawId);
+    GpuDrawState st = states[v_drawId];
 
     int px = int(gl_FragCoord.x);
     int py = int(gl_FragCoord.y);

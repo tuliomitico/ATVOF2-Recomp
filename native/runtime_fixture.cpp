@@ -1172,10 +1172,10 @@ void test_gs_vulkan_conformance() {
 void test_gs_opengl_conformance() {
   auto gl = createOpenGLGSBackend(nullptr);
   if (!gl) {
-    std::printf("  [skip] OpenGL 4.2 headless context unavailable on host\n");
+    std::printf("  [skip] OpenGL 4.3 headless context unavailable on host\n");
     return;
   }
-  run_gs_gpu_conformance(gl.get(), "OpenGL4.2");
+  run_gs_gpu_conformance(gl.get(), "OpenGL4.3");
 }
 #endif
 

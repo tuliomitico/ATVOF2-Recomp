@@ -2,7 +2,6 @@
 
 #include <GL/gl.h>
 
-#include <cstdint>
 #include <string>
 
 #include "gs_gl_context.h"
@@ -34,8 +33,10 @@ class GlPrograms {
  private:
   GLuint compileShader(const GlProcs& gl, GLenum type,
                        const std::string& source);
-  bool buildProgram(const GlProcs& gl, const std::string& vertSrc,
-                    const std::string& fragSrc, GlProgram& outProg);
+  bool buildGraphicsProgram(const GlProcs& gl, const std::string& vertSrc,
+                            const std::string& fragSrc, GlProgram& outProg);
+  bool buildComputeProgram(const GlProcs& gl, const char* header,
+                           const char* body, GlProgram& outProg);
 
   GlProgram m_raster{};
   GlProgram m_upload{};

@@ -15,12 +15,14 @@ enum class InterlockMode : uint8_t {
   Intel,
 };
 
-// Minimal OpenGL 4.2 Core function table loaded directly from EGL/GLX so this
-// headless context stays completely decoupled from raylib's GLAD/GLFW context.
+// OpenGL 4.3 Core function table loaded directly from EGL/GLX so this headless
+// context stays completely decoupled from raylib's GLAD/GLFW context.
 struct GlProcs {
   PFNGLGENBUFFERSPROC GenBuffers = nullptr;
   PFNGLDELETEBUFFERSPROC DeleteBuffers = nullptr;
   PFNGLBINDBUFFERPROC BindBuffer = nullptr;
+  PFNGLBINDBUFFERBASEPROC BindBufferBase = nullptr;
+  PFNGLBINDBUFFERRANGEPROC BindBufferRange = nullptr;
   PFNGLBUFFERDATAPROC BufferData = nullptr;
   PFNGLBUFFERSUBDATAPROC BufferSubData = nullptr;
   PFNGLGETBUFFERSUBDATAPROC GetBufferSubData = nullptr;
@@ -35,14 +37,13 @@ struct GlProcs {
   PFNGLVERTEXATTRIBPOINTERPROC VertexAttribPointer = nullptr;
   PFNGLVERTEXATTRIBIPOINTERPROC VertexAttribIPointer = nullptr;
 
-  PFNGLACTIVETEXTUREPROC ActiveTexture = nullptr;
-  PFNGLTEXBUFFERPROC TexBuffer = nullptr;
-  PFNGLBINDIMAGETEXTUREPROC BindImageTexture = nullptr;
   PFNGLMEMORYBARRIERPROC MemoryBarrier = nullptr;
+  PFNGLDISPATCHCOMPUTEPROC DispatchCompute = nullptr;
 
   PFNGLGENFRAMEBUFFERSPROC GenFramebuffers = nullptr;
   PFNGLDELETEFRAMEBUFFERSPROC DeleteFramebuffers = nullptr;
   PFNGLBINDFRAMEBUFFERPROC BindFramebuffer = nullptr;
+  PFNGLFRAMEBUFFERPARAMETERIPROC FramebufferParameteri = nullptr;
   PFNGLGENRENDERBUFFERSPROC GenRenderbuffers = nullptr;
   PFNGLDELETERENDERBUFFERSPROC DeleteRenderbuffers = nullptr;
   PFNGLBINDRENDERBUFFERPROC BindRenderbuffer = nullptr;
@@ -69,7 +70,15 @@ struct GlProcs {
   PFNGLUNIFORM2FPROC Uniform2f = nullptr;
   PFNGLUNIFORM1UIVPROC Uniform1uiv = nullptr;
 
+  PFNGLFENCESYNCPROC FenceSync = nullptr;
+  PFNGLCLIENTWAITSYNCPROC ClientWaitSync = nullptr;
+  PFNGLDELETESYNCPROC DeleteSync = nullptr;
+
   PFNGLGETSTRINGIPROC GetStringi = nullptr;
+
+  // Optional GL 4.3 debug output callbacks (enabled under PS2X_PERF_LOG=1).
+  PFNGLDEBUGMESSAGECALLBACKPROC DebugMessageCallback = nullptr;
+  PFNGLDEBUGMESSAGECONTROLPROC DebugMessageControl = nullptr;
 };
 
 class GlContext {
@@ -80,9 +89,10 @@ class GlContext {
   GlContext(const GlContext&) = delete;
   GlContext& operator=(const GlContext&) = delete;
 
-  // Creates an OpenGL 4.2 Core headless context and binds it to the calling thread.
+  // Creates an OpenGL 4.3 Core headless context and binds it to the calling
+  // thread.
   bool initialize();
-  // Detaches from current thread (before handing off to GlGSThread).
+  // Detaches from current thread (before handing off to another thread).
   bool releaseCurrent();
   // Binds context to calling thread.
   bool makeCurrent();
@@ -91,6 +101,7 @@ class GlContext {
   bool isReady() const { return m_ready; }
   const GlProcs& gl() const { return m_gl; }
   InterlockMode interlockMode() const { return m_interlock; }
+  const char* interlockModeName() const;
   const std::string& rendererName() const { return m_rendererName; }
 
  private:
@@ -98,6 +109,7 @@ class GlContext {
   bool initGlx();
   bool loadProcs();
   bool probeCapabilities();
+  void enableDebugOutputIfRequested();
 
   bool m_ready = false;
   bool m_useEgl = false;
@@ -105,7 +117,8 @@ class GlContext {
   std::string m_rendererName;
   GlProcs m_gl{};
 
-  // Opaque platform handles (EGLDisplay/Context/Surface or Display/GLXContext/GLXPbuffer)
+  // Opaque platform handles (EGLDisplay/Context/Surface or
+  // Display/GLXContext/GLXPbuffer)
   void* m_eglDisplay = nullptr;
   void* m_eglContext = nullptr;
   void* m_eglSurface = nullptr;

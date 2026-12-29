@@ -2603,8 +2603,8 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
-    // Backend selection: default Vulkan -> OpenGL 4.2 -> CPU.
-    // PS2X_GS_BACKEND=opengl|gl skips Vulkan and uses OpenGL 4.2 -> CPU.
+    // Backend selection: default Vulkan -> OpenGL 4.3 -> CPU.
+    // PS2X_GS_BACKEND=opengl|gl skips Vulkan and uses OpenGL 4.3 -> CPU.
     // PS2X_GS_BACKEND=cpu forces CPU FastAsyncGSBackend.
     {
         const char *backendSetting = std::getenv("PS2X_GS_BACKEND");
@@ -2624,7 +2624,7 @@ void PS2Runtime::run()
             }
             else
             {
-                std::cout << "[GS] Vulkan GPU backend unavailable; trying OpenGL 4.2 fallback" << std::endl;
+                std::cout << "[GS] Vulkan GPU backend unavailable; trying OpenGL 4.3 fallback" << std::endl;
             }
         }
 #endif
@@ -2634,11 +2634,11 @@ void PS2Runtime::run()
             chosenBackend = createOpenGLGSBackend(&m_memory.gs());
             if (chosenBackend)
             {
-                std::cout << "[GS] Active raster backend: OpenGL 4.2 Core GPU (unified 4 MiB imageBuffer)" << std::endl;
+                std::cout << "[GS] Active raster backend: OpenGL 4.3 Core GPU (unified 4 MiB SSBO + compute)" << std::endl;
             }
             else
             {
-                std::cout << "[GS] OpenGL 4.2 GPU backend unavailable; falling back to FastAsyncGSBackend (CPU)" << std::endl;
+                std::cout << "[GS] OpenGL 4.3 GPU backend unavailable; falling back to FastAsyncGSBackend (CPU)" << std::endl;
             }
         }
 #endif

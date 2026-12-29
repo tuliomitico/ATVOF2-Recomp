@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@
 namespace {
 
 using namespace ps2_gs_gl;
+using ps2_gs_vk::ClutLoadOp;
 using ps2_gs_vk::DrawHazardCheck;
 using ps2_gs_vk::GpuDrawState;
 using ps2_gs_vk::GpuVertex;
@@ -39,6 +41,9 @@ using ps2_gs_vk::SegmentDrawInfo;
 using ps2_gs_vk::SegmentHazardTracker;
 using ps2_gs_vk::computePageSpan;
 using ps2_gs_vk::spansOverlap;
+
+static_assert(sizeof(ClutLoadOp) == 36u,
+              "ClutLoadOp layout must match GLSL std430 struct");
 
 constexpr uint32_t kVramBytes = ps2_gs_vk::kVramBytes;
 constexpr uint32_t kHostFrameWidth = ps2_gs_vk::kHostFrameWidth;
@@ -50,9 +55,25 @@ constexpr uint32_t kDefaultDisplayWidth = 640u;
 constexpr uint32_t kDefaultDisplayHeight = 448u;
 constexpr uint32_t kGlClutSlots = 4096u;
 constexpr uint32_t kGlClutSlotBytes = 1024u;  // 256 x uint32
-constexpr uint32_t kMaxVertices = ps2_gs_vk::kMaxVerticesPerFrame;
-constexpr uint32_t kMaxDrawStates = ps2_gs_vk::kMaxDrawStatesPerFrame;
-constexpr uint32_t kUploadStagingBytes = ps2_gs_vk::kUploadStagingBytes;
+
+// Streaming ring sizing (~30 MiB total across all 3 slots, safe on 512 MiB GPUs).
+constexpr uint32_t kRingSlots = 3u;
+constexpr uint32_t kMaxVerticesPerSlice = 131072u;  // ~4.5 MiB / slice
+constexpr uint32_t kMaxDrawStatesPerSlice = 16384u;  // 1 MiB / slice
+constexpr uint32_t kUploadStagingPerSlice = 4u * 1024u * 1024u;
+constexpr uint32_t kMaxClutOpsPerSlice = 4096u;
+constexpr uint32_t kPresentRingSlots = 2u;
+
+// SSBO binding indices shared across all GLSL 430 Core shaders.
+constexpr GLuint kBindVram = 0u;
+constexpr GLuint kBindScratch = 1u;
+constexpr GLuint kBindHwClut = 2u;
+constexpr GLuint kBindClutSnaps = 3u;
+constexpr GLuint kBindDrawStates = 4u;
+constexpr GLuint kBindUpload = 5u;
+constexpr GLuint kBindOutput = 6u;
+constexpr GLuint kBindClutOps = 7u;
+
 constexpr size_t kStageBatchSize = 256u;
 constexpr size_t kStageWakeSize = 16u;
 constexpr size_t kMaxQueuedChunks = 1024u;
@@ -257,7 +278,6 @@ class GSOpenGLBackend final : public GSRasterBackend {
 
   ~GSOpenGLBackend() override {
     if (m_async && m_worker.joinable()) {
-      runSyncOnWorker([this]() { destroyGlResources(); });
       {
         std::lock_guard<std::mutex> qlock(m_queueMutex);
         m_workerStop = true;
@@ -266,28 +286,29 @@ class GSOpenGLBackend final : public GSRasterBackend {
       m_worker.join();
     } else if (m_ctx.isReady()) {
       destroyGlResources();
+      m_ctx.shutdown();
     }
-    m_ctx.shutdown();
   }
 
   bool initOpenGL() {
-    if (!m_ctx.initialize()) return false;
-    if (!m_programs.initialize(m_ctx) || !createGlResources()) {
-      destroyGlResources();
-      m_ctx.shutdown();
-      return false;
-    }
     if (m_displayRegs) {
       m_prodLastVSync =
           m_displayRegs->vsyncTick.load(std::memory_order_acquire);
     }
-    if (m_async) {
-      if (!m_ctx.releaseCurrent()) {
-        destroyGlResources();
-        m_ctx.shutdown();
-        return false;
-      }
-      m_worker = std::thread([this]() { runWorker(); });
+    if (!m_async) {
+      if (!initContextAndResourcesOnCurrentThread()) return false;
+      return true;
+    }
+
+    // Create and keep the OpenGL 4.3 Core context strictly on GlGSThread so
+    // the caller's raylib GL context on MainThread is never touched.
+    std::promise<bool> readyPromise;
+    std::future<bool> readyFuture = readyPromise.get_future();
+    m_worker = std::thread(
+        [this, p = std::move(readyPromise)]() mutable { runWorker(std::move(p)); });
+    if (!readyFuture.get()) {
+      m_worker.join();
+      return false;
     }
     return true;
   }
@@ -300,11 +321,15 @@ class GSOpenGLBackend final : public GSRasterBackend {
       if (vram && vramSize > 0u) {
         std::memcpy(initBuf.data(), vram, std::min(vramSize, kVramBytes));
       }
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_vramBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0, kVramBytes, initBuf.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_vramBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kVramBytes, initBuf.data());
       std::vector<uint8_t> zeroClut(kGlClutSlotBytes, 0u);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_clutBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0, kGlClutSlotBytes, zeroClut.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_hwClutBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kGlClutSlotBytes,
+                       zeroClut.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_clutSnapBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kGlClutSlotBytes,
+                       zeroClut.data());
       gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
       glFinish();
     });
@@ -315,10 +340,15 @@ class GSOpenGLBackend final : public GSRasterBackend {
       resetTrackingOnGlThread();
       const GlProcs& gl = m_ctx.gl();
       std::vector<uint8_t> zeroVram(kVramBytes, 0u);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_vramBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0, kVramBytes, zeroVram.data());
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_clutBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0, kGlClutSlotBytes, zeroVram.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_vramBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kVramBytes,
+                       zeroVram.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_hwClutBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kGlClutSlotBytes,
+                       zeroVram.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_clutSnapBuf);
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kGlClutSlotBytes,
+                       zeroVram.data());
       gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
       glFinish();
     });
@@ -464,17 +494,13 @@ class GSOpenGLBackend final : public GSRasterBackend {
   }
 
   PresentationFrame Present(const GSPresentationRequest& request) override {
-    if (m_displayRegs) {
+    if (m_async) {
+      // Never touch GameThread's m_localChunk from MainThread. Return the
+      // latest frame latched asynchronously by GlGSThread.
       std::lock_guard<std::mutex> plock(m_presentMutex);
-      if (m_latestPresent) {
-        return m_latestPresent;
-      }
+      return m_latestPresent;
     }
-    PresentationFrame out{};
-    runSyncOnWorker([this, &request, &out]() {
-      out = presentOnGlThread(request);
-    });
-    return out;
+    return presentSyncOnGlThread(request);
   }
 
   bool ClearFramebuffer(const GSContext& context, uint32_t rgba) override {
@@ -549,10 +575,10 @@ class GSOpenGLBackend final : public GSRasterBackend {
       self->flushSegmentOnGlThread();
       const GlProcs& gl = self->m_ctx.gl();
       gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                       GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+                       GL_SHADER_STORAGE_BARRIER_BIT);
       out.resize(kVramBytes);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, self->m_vramBuf);
-      gl.GetBufferSubData(GL_TEXTURE_BUFFER, 0, kVramBytes, out.data());
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, self->m_vramBuf);
+      gl.GetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kVramBytes, out.data());
     });
   }
 
@@ -577,12 +603,17 @@ class GSOpenGLBackend final : public GSRasterBackend {
     ScissorRect scissor{};
   };
   struct UploadOp {
-    uint32_t params[11];
+    uint32_t params[10];
   };
-  struct ClutOp {
-    uint32_t prevSlot;
-    uint32_t params[9];
-    uint32_t entryCount;
+  struct PresentReadbackSlot {
+    GLuint buf = 0u;
+    GLsync fence = nullptr;
+    bool pending = false;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t displayFbp = 0u;
+    uint32_t sourceFbp = 0u;
+    bool usedPreferred = false;
   };
 
   struct QueuedCmd {
@@ -633,20 +664,42 @@ class GSOpenGLBackend final : public GSRasterBackend {
     std::vector<uint8_t> uploadBytes;
   };
 
+  bool initContextAndResourcesOnCurrentThread() {
+    if (!m_ctx.initialize()) return false;
+    if (!m_programs.initialize(m_ctx) || !createGlResources()) {
+      destroyGlResources();
+      m_ctx.shutdown();
+      return false;
+    }
+    if (m_perfLog) {
+      std::fprintf(stderr, "[glgs] OpenGL 4.3 Core ready: renderer=\"%s\" interlock=%s\n",
+                   m_ctx.rendererName().c_str(), m_ctx.interlockModeName());
+    }
+    return true;
+  }
+
   bool createGlResources() {
     const GlProcs& gl = m_ctx.gl();
 
-    // Dummy 2048x2048 R8 FBO (color writes disabled via glColorMask).
-    gl.GenFramebuffers(1, &m_dummyFbo);
-    gl.GenRenderbuffers(1, &m_dummyRbo);
-    gl.BindFramebuffer(GL_FRAMEBUFFER, m_dummyFbo);
-    gl.BindRenderbuffer(GL_RENDERBUFFER, m_dummyRbo);
-    gl.RenderbufferStorage(GL_RENDERBUFFER, GL_R8, kRenderExtent,
-                           kRenderExtent);
-    gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                               GL_RENDERBUFFER, m_dummyRbo);
+    // Prefer attachmentless FBO (core in OpenGL 4.3); fall back to dummy R8 RBO
+    // only if a quirky driver reports incomplete status.
+    gl.GenFramebuffers(1, &m_fbo);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+    gl.FramebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH,
+                             kRenderExtent);
+    gl.FramebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT,
+                             kRenderExtent);
     if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-      return false;
+      gl.GenRenderbuffers(1, &m_fallbackRbo);
+      gl.BindRenderbuffer(GL_RENDERBUFFER, m_fallbackRbo);
+      gl.RenderbufferStorage(GL_RENDERBUFFER, GL_R8, kRenderExtent,
+                             kRenderExtent);
+      gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                 GL_RENDERBUFFER, m_fallbackRbo);
+      if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) !=
+          GL_FRAMEBUFFER_COMPLETE) {
+        return false;
+      }
     }
 
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -654,37 +707,54 @@ class GSOpenGLBackend final : public GSRasterBackend {
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
 
-    auto makeTexBuf = [&](GLuint& buf, GLuint& tex, GLsizeiptr bytes,
-                          GLenum usage, GLenum fmt) {
+    auto makeSsbo = [&](GLuint& buf, GLsizeiptr bytes, GLenum usage) {
       gl.GenBuffers(1, &buf);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, buf);
-      gl.BufferData(GL_TEXTURE_BUFFER, bytes, nullptr, usage);
-      glGenTextures(1, &tex);
-      glBindTexture(GL_TEXTURE_BUFFER, tex);
-      gl.TexBuffer(GL_TEXTURE_BUFFER, fmt, buf);
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+      gl.BufferData(GL_SHADER_STORAGE_BUFFER, bytes, nullptr, usage);
     };
 
-    makeTexBuf(m_vramBuf, m_vramTex, kVramBytes, GL_DYNAMIC_COPY, GL_R32UI);
-    makeTexBuf(m_scratchBuf, m_scratchTex, kVramBytes, GL_DYNAMIC_COPY,
-               GL_R32UI);
-    makeTexBuf(m_clutBuf, m_clutTex,
-               static_cast<GLsizeiptr>(kGlClutSlots) * kGlClutSlotBytes,
-               GL_DYNAMIC_COPY, GL_R32UI);
-    makeTexBuf(m_drawStateBuf, m_drawStateTex,
-               static_cast<GLsizeiptr>(kMaxDrawStates) * sizeof(GpuDrawState),
-               GL_STREAM_DRAW, GL_RGBA32UI);
-    makeTexBuf(m_uploadBuf, m_uploadTex, kUploadStagingBytes, GL_STREAM_DRAW,
-               GL_R32UI);
-    makeTexBuf(m_presentBuf, m_presentTex, kPresentBufBytes, GL_STREAM_READ,
-               GL_R32UI);
+    makeSsbo(m_vramBuf, kVramBytes, GL_DYNAMIC_COPY);
+    makeSsbo(m_scratchBuf, kVramBytes, GL_DYNAMIC_COPY);
+    makeSsbo(m_hwClutBuf, kGlClutSlotBytes, GL_DYNAMIC_COPY);
+    makeSsbo(m_clutSnapBuf,
+             static_cast<GLsizeiptr>(kGlClutSlots) * kGlClutSlotBytes,
+             GL_DYNAMIC_COPY);
+    makeSsbo(m_drawStateBuf,
+             static_cast<GLsizeiptr>(kRingSlots) * kMaxDrawStatesPerSlice *
+                 sizeof(GpuDrawState),
+             GL_STREAM_DRAW);
+    makeSsbo(m_uploadBuf,
+             static_cast<GLsizeiptr>(kRingSlots) * kUploadStagingPerSlice,
+             GL_STREAM_DRAW);
+    makeSsbo(m_clutOpsBuf,
+             static_cast<GLsizeiptr>(kRingSlots) * kMaxClutOpsPerSlice *
+                 sizeof(ClutLoadOp),
+             GL_STREAM_DRAW);
+    // Device-local compute output SSBO (never mapped/read directly by CPU)
+    // plus separate host-pinned staging buffers (never bound as SSBO) so
+    // drivers like NVIDIA do not migrate SSBOs between VRAM and host RAM.
+    makeSsbo(m_readbackGpuBuf, kPresentBufBytes, GL_DYNAMIC_COPY);
+    gl.GenBuffers(1, &m_readbackHostBuf);
+    gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_readbackHostBuf);
+    gl.BufferData(GL_COPY_WRITE_BUFFER, kPresentBufBytes, nullptr,
+                  GL_STREAM_READ);
 
-    gl.GenVertexArrays(1, &m_quadVao);
+    for (auto& slot : m_presentRing) {
+      gl.GenBuffers(1, &slot.buf);
+      gl.BindBuffer(GL_COPY_WRITE_BUFFER, slot.buf);
+      gl.BufferData(GL_COPY_WRITE_BUFFER, kPresentBufBytes, nullptr,
+                    GL_STREAM_READ);
+      slot.fence = nullptr;
+      slot.pending = false;
+    }
+
     gl.GenVertexArrays(1, &m_rasterVao);
     gl.GenBuffers(1, &m_vertexBuf);
     gl.BindVertexArray(m_rasterVao);
     gl.BindBuffer(GL_ARRAY_BUFFER, m_vertexBuf);
     gl.BufferData(GL_ARRAY_BUFFER,
-                  static_cast<GLsizeiptr>(kMaxVertices) * sizeof(GpuVertex),
+                  static_cast<GLsizeiptr>(kRingSlots) * kMaxVerticesPerSlice *
+                      sizeof(GpuVertex),
                   nullptr, GL_STREAM_DRAW);
 
     const GLsizei stride = static_cast<GLsizei>(sizeof(GpuVertex));
@@ -695,75 +765,104 @@ class GSOpenGLBackend final : public GSRasterBackend {
     gl.VertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride,
                            reinterpret_cast<const void*>(offsetof(GpuVertex, s)));
     gl.EnableVertexAttribArray(2);
-    gl.VertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, stride,
-                           reinterpret_cast<const void*>(offsetof(GpuVertex, zDelta)));
+    gl.VertexAttribPointer(
+        2, 1, GL_FLOAT, GL_FALSE, stride,
+        reinterpret_cast<const void*>(offsetof(GpuVertex, zDelta)));
     gl.EnableVertexAttribArray(3);
-    gl.VertexAttribIPointer(3, 1, GL_UNSIGNED_INT, stride,
-                            reinterpret_cast<const void*>(offsetof(GpuVertex, zBase)));
+    gl.VertexAttribIPointer(
+        3, 1, GL_UNSIGNED_INT, stride,
+        reinterpret_cast<const void*>(offsetof(GpuVertex, zBase)));
     gl.EnableVertexAttribArray(4);
-    gl.VertexAttribIPointer(4, 1, GL_UNSIGNED_INT, stride,
-                            reinterpret_cast<const void*>(offsetof(GpuVertex, rgba)));
+    gl.VertexAttribIPointer(
+        4, 1, GL_UNSIGNED_INT, stride,
+        reinterpret_cast<const void*>(offsetof(GpuVertex, rgba)));
     gl.EnableVertexAttribArray(5);
-    gl.VertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride,
-                            reinterpret_cast<const void*>(offsetof(GpuVertex, drawIdFog)));
+    gl.VertexAttribIPointer(
+        5, 1, GL_UNSIGNED_INT, stride,
+        reinterpret_cast<const void*>(offsetof(GpuVertex, drawIdFog)));
     gl.BindVertexArray(0);
 
-    // Bind static image/texture units:
-    // Image 0 = u_vram; Tex 2 = u_drawStates; Tex 3 = u_clutSnapshots; Tex 4 = u_uploadStaging
-    gl.BindImageTexture(0, m_vramTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
-    gl.ActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_BUFFER, m_drawStateTex);
-    gl.ActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_BUFFER, m_clutTex);
-    gl.ActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_BUFFER, m_uploadTex);
+    // Bind persistent SSBO slots once.
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindVram, m_vramBuf);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindScratch, m_scratchBuf);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindHwClut, m_hwClutBuf);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindClutSnaps, m_clutSnapBuf);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, kBindOutput, m_readbackGpuBuf);
     return glGetError() == GL_NO_ERROR;
   }
 
   void destroyGlResources() {
     if (!m_ctx.isReady()) return;
     const GlProcs& gl = m_ctx.gl();
+    for (auto& f : m_ringFences) {
+      if (f) {
+        gl.DeleteSync(f);
+        f = nullptr;
+      }
+    }
+    for (auto& slot : m_presentRing) {
+      if (slot.fence) {
+        gl.DeleteSync(slot.fence);
+        slot.fence = nullptr;
+      }
+      if (slot.buf) {
+        gl.DeleteBuffers(1, &slot.buf);
+        slot.buf = 0u;
+      }
+      slot.pending = false;
+    }
     m_programs.shutdown(gl);
     auto delBuf = [&](GLuint& b) {
       if (b) {
         gl.DeleteBuffers(1, &b);
-        b = 0;
-      }
-    };
-    auto delTex = [&](GLuint& t) {
-      if (t) {
-        glDeleteTextures(1, &t);
-        t = 0;
+        b = 0u;
       }
     };
     delBuf(m_vertexBuf);
-    delBuf(m_presentBuf);
+    delBuf(m_readbackHostBuf);
+    delBuf(m_readbackGpuBuf);
+    delBuf(m_clutOpsBuf);
     delBuf(m_uploadBuf);
     delBuf(m_drawStateBuf);
-    delBuf(m_clutBuf);
+    delBuf(m_clutSnapBuf);
+    delBuf(m_hwClutBuf);
     delBuf(m_scratchBuf);
     delBuf(m_vramBuf);
-    delTex(m_presentTex);
-    delTex(m_uploadTex);
-    delTex(m_drawStateTex);
-    delTex(m_clutTex);
-    delTex(m_scratchTex);
-    delTex(m_vramTex);
     if (m_rasterVao) {
       gl.DeleteVertexArrays(1, &m_rasterVao);
-      m_rasterVao = 0;
+      m_rasterVao = 0u;
     }
-    if (m_quadVao) {
-      gl.DeleteVertexArrays(1, &m_quadVao);
-      m_quadVao = 0;
+    if (m_fallbackRbo) {
+      gl.DeleteRenderbuffers(1, &m_fallbackRbo);
+      m_fallbackRbo = 0u;
     }
-    if (m_dummyRbo) {
-      gl.DeleteRenderbuffers(1, &m_dummyRbo);
-      m_dummyRbo = 0;
+    if (m_fbo) {
+      gl.DeleteFramebuffers(1, &m_fbo);
+      m_fbo = 0u;
     }
-    if (m_dummyFbo) {
-      gl.DeleteFramebuffers(1, &m_dummyFbo);
-      m_dummyFbo = 0;
+  }
+
+  void waitAndClearFence(GLsync& fence) {
+    if (!fence) return;
+    const GlProcs& gl = m_ctx.gl();
+    gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, UINT64_MAX);
+    gl.DeleteSync(fence);
+    fence = nullptr;
+  }
+
+  void uploadRingSlice(GLuint buf, GLintptr sliceOffset, const void* src,
+                       GLsizeiptr bytes) {
+    if (bytes <= 0) return;
+    const GlProcs& gl = m_ctx.gl();
+    gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    void* dst = gl.MapBufferRange(
+        GL_SHADER_STORAGE_BUFFER, sliceOffset, bytes,
+        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+    if (dst) {
+      std::memcpy(dst, src, static_cast<size_t>(bytes));
+      gl.UnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    } else {
+      gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, sliceOffset, bytes, src);
     }
   }
 
@@ -832,9 +931,14 @@ class GSOpenGLBackend final : public GSRasterBackend {
     m_syncWaiters.notify_all();
   }
 
-  void runWorker() {
+  void runWorker(std::promise<bool> readyPromise) {
     ThreadNaming::SetCurrentThreadName("GlGSThread");
-    if (!m_ctx.makeCurrent()) return;
+    if (!initContextAndResourcesOnCurrentThread()) {
+      readyPromise.set_value(false);
+      return;
+    }
+    readyPromise.set_value(true);
+
     std::vector<CmdChunk> batch;
     batch.reserve(64u);
     for (;;) {
@@ -870,7 +974,9 @@ class GSOpenGLBackend final : public GSRasterBackend {
         m_syncWaiters.notify_all();
       }
     }
-    m_ctx.releaseCurrent();
+
+    destroyGlResources();
+    m_ctx.shutdown();
   }
 
   void executeCmdOnGlThread(const QueuedCmd& cmd,
@@ -908,15 +1014,10 @@ class GSOpenGLBackend final : public GSRasterBackend {
                             cmd.payload.writeArgs[2], cmd.payload.writeArgs[3],
                             cmd.payload.writeArgs[4], cmd.payload.writeArgs[5]);
         break;
-      case QueuedCmd::Kind::CaptureFrame: {
-        PresentationFrame frame = presentOnGlThread(cmd.payload.display);
-        if (frame) {
-          std::lock_guard<std::mutex> plock(m_presentMutex);
-          m_latestPresent = std::move(frame);
-        }
+      case QueuedCmd::Kind::CaptureFrame:
+        captureFrameAsyncOnGlThread(cmd.payload.display);
         maybeReportPerfStats();
         break;
-      }
     }
   }
 
@@ -944,14 +1045,14 @@ class GSOpenGLBackend final : public GSRasterBackend {
   }
 
   static ScissorRect makeScissorRect(const GSScissorReg& sc) {
-    const int32_t x0 = static_cast<int32_t>(
-        std::min<uint32_t>(sc.x0, kRenderExtent - 1u));
-    const int32_t y0 = static_cast<int32_t>(
-        std::min<uint32_t>(sc.y0, kRenderExtent - 1u));
-    const int32_t x1 = static_cast<int32_t>(
-        std::min<uint32_t>(sc.x1, kRenderExtent - 1u));
-    const int32_t y1 = static_cast<int32_t>(
-        std::min<uint32_t>(sc.y1, kRenderExtent - 1u));
+    const int32_t x0 =
+        static_cast<int32_t>(std::min<uint32_t>(sc.x0, kRenderExtent - 1u));
+    const int32_t y0 =
+        static_cast<int32_t>(std::min<uint32_t>(sc.y0, kRenderExtent - 1u));
+    const int32_t x1 =
+        static_cast<int32_t>(std::min<uint32_t>(sc.x1, kRenderExtent - 1u));
+    const int32_t y1 =
+        static_cast<int32_t>(std::min<uint32_t>(sc.y1, kRenderExtent - 1u));
     if (x1 < x0 || y1 < y0) return {0, 0, 0, 0};
     return {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
   }
@@ -1060,9 +1161,11 @@ class GSOpenGLBackend final : public GSRasterBackend {
       for (int i = 0; i < 2; ++i) {
         const GSVertex& v = vertices[static_cast<size_t>(i)];
         out[i] = {
-            static_cast<float>(static_cast<int>(v.x) - (ctx.xyoffset.ofx >> 4)) +
+            static_cast<float>(static_cast<int>(v.x) -
+                               (ctx.xyoffset.ofx >> 4)) +
                 0.5f,
-            static_cast<float>(static_cast<int>(v.y) - (ctx.xyoffset.ofy >> 4)) +
+            static_cast<float>(static_cast<int>(v.y) -
+                               (ctx.xyoffset.ofy >> 4)) +
                 0.5f,
             st.prim.fst ? static_cast<float>(v.u) : v.s,
             st.prim.fst ? static_cast<float>(v.v) : v.t,
@@ -1126,18 +1229,14 @@ class GSOpenGLBackend final : public GSRasterBackend {
     m_t4PendingNibble = false;
     m_localToHostBuffer.clear();
     m_localToHostReadPos = 0u;
+    for (auto& slot : m_presentRing) {
+      waitAndClearFence(slot.fence);
+      slot.pending = false;
+    }
     {
       std::lock_guard<std::mutex> plock(m_presentMutex);
       m_latestPresent = {};
     }
-  }
-
-  void drawQuad(GLsizei w, GLsizei h) {
-    const GlProcs& gl = m_ctx.gl();
-    glDisable(GL_SCISSOR_TEST);
-    glViewport(0, 0, w, h);
-    gl.BindVertexArray(m_quadVao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
   }
 
   void flushSegmentOnGlThread() {
@@ -1145,63 +1244,80 @@ class GSOpenGLBackend final : public GSRasterBackend {
       return;
     }
     const GlProcs& gl = m_ctx.gl();
+    const uint32_t ring = m_ringIdx;
+    waitAndClearFence(m_ringFences[ring]);
     ++m_statSegments;
 
+    // Phase 1: hoisted Host->Local uploads via compute shader.
     if (!m_segUploads.empty()) {
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_uploadBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0,
-                       static_cast<GLsizeiptr>(m_cpuUploadStaging.size()),
-                       m_cpuUploadStaging.data());
+      const GLintptr sliceOff =
+          static_cast<GLintptr>(ring) * kUploadStagingPerSlice;
+      const GLsizeiptr bytes =
+          static_cast<GLsizeiptr>(m_cpuUploadStaging.size());
+      uploadRingSlice(m_uploadBuf, sliceOff, m_cpuUploadStaging.data(), bytes);
+      gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, kBindUpload, m_uploadBuf,
+                         sliceOff, kUploadStagingPerSlice);
       gl.UseProgram(m_programs.upload().id);
       for (const UploadOp& op : m_segUploads) {
-        const uint32_t rectW = op.params[10];
-        const uint32_t rectH = (op.params[7] + rectW - 1u) / rectW;
-        gl.Uniform1uiv(m_programs.upload().uParams, 11, op.params);
-        drawQuad(static_cast<GLsizei>(rectW), static_cast<GLsizei>(rectH));
+        const GLuint groups = (op.params[7] + 255u) / 256u;
+        gl.Uniform1uiv(m_programs.upload().uParams, 10, op.params);
+        gl.DispatchCompute(groups, 1u, 1u);
       }
-      gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                       GL_TEXTURE_FETCH_BARRIER_BIT);
+      gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
+    // Phase 2: all CLUT loads in 1 batched compute dispatch with shared memory.
     if (!m_segCluts.empty()) {
-      gl.BindImageTexture(1, m_clutTex, 0, GL_FALSE, 0, GL_READ_WRITE,
-                          GL_R32UI);
+      const GLintptr sliceBytes =
+          static_cast<GLintptr>(kMaxClutOpsPerSlice) * sizeof(ClutLoadOp);
+      const GLintptr sliceOff = static_cast<GLintptr>(ring) * sliceBytes;
+      const GLsizeiptr bytes =
+          static_cast<GLsizeiptr>(m_segCluts.size() * sizeof(ClutLoadOp));
+      uploadRingSlice(m_clutOpsBuf, sliceOff, m_segCluts.data(), bytes);
+      gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, kBindClutOps, m_clutOpsBuf,
+                         sliceOff, sliceBytes);
       gl.UseProgram(m_programs.clutLoad().id);
-      for (const ClutOp& op : m_segCluts) {
-        const uint32_t dstSlot = op.params[8];
-        if (op.prevSlot != dstSlot) {
-          gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                           GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-          gl.BindBuffer(GL_COPY_READ_BUFFER, m_clutBuf);
-          gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_clutBuf);
-          gl.CopyBufferSubData(
-              GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
-              static_cast<GLintptr>(op.prevSlot) * kGlClutSlotBytes,
-              static_cast<GLintptr>(dstSlot) * kGlClutSlotBytes,
-              kGlClutSlotBytes);
-        }
-        gl.Uniform1uiv(m_programs.clutLoad().uParams, 9, op.params);
-        drawQuad(static_cast<GLsizei>(op.entryCount), 1);
-      }
-      gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                       GL_TEXTURE_FETCH_BARRIER_BIT);
+      const uint32_t batchParams[2] = {
+          0u, static_cast<uint32_t>(m_segCluts.size())};
+      gl.Uniform1uiv(m_programs.clutLoad().uParams, 2, batchParams);
+      gl.DispatchCompute(1u, 1u, 1u);
+      gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 
+    // Phase 3: raster pass on attachmentless 2048x2048 FBO.
     if (!m_segDraws.empty()) {
+      const GLintptr vertSliceVerts =
+          static_cast<GLintptr>(ring) * kMaxVerticesPerSlice;
+      const GLintptr vertSliceOff = vertSliceVerts * sizeof(GpuVertex);
+      const GLsizeiptr vertBytes =
+          static_cast<GLsizeiptr>(m_cpuVerts.size() * sizeof(GpuVertex));
       gl.BindBuffer(GL_ARRAY_BUFFER, m_vertexBuf);
-      gl.BufferSubData(
-          GL_ARRAY_BUFFER, 0,
-          static_cast<GLsizeiptr>(m_cpuVerts.size() * sizeof(GpuVertex)),
-          m_cpuVerts.data());
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_drawStateBuf);
-      gl.BufferSubData(GL_TEXTURE_BUFFER, 0,
-                       static_cast<GLsizeiptr>(m_cpuDrawStates.size() *
-                                               sizeof(GpuDrawState)),
-                       m_cpuDrawStates.data());
+      void* vdst = gl.MapBufferRange(
+          GL_ARRAY_BUFFER, vertSliceOff, vertBytes,
+          GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+      if (vdst) {
+        std::memcpy(vdst, m_cpuVerts.data(), static_cast<size_t>(vertBytes));
+        gl.UnmapBuffer(GL_ARRAY_BUFFER);
+      } else {
+        gl.BufferSubData(GL_ARRAY_BUFFER, vertSliceOff, vertBytes,
+                         m_cpuVerts.data());
+      }
+
+      const GLintptr stateSliceBytes =
+          static_cast<GLintptr>(kMaxDrawStatesPerSlice) * sizeof(GpuDrawState);
+      const GLintptr stateSliceOff =
+          static_cast<GLintptr>(ring) * stateSliceBytes;
+      const GLsizeiptr stateBytes =
+          static_cast<GLsizeiptr>(m_cpuDrawStates.size() * sizeof(GpuDrawState));
+      uploadRingSlice(m_drawStateBuf, stateSliceOff, m_cpuDrawStates.data(),
+                      stateBytes);
+      gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, kBindDrawStates,
+                         m_drawStateBuf, stateSliceOff, stateSliceBytes);
 
       gl.UseProgram(m_programs.raster().id);
       gl.Uniform2f(m_programs.raster().uInvRenderSize, kInvRenderExtent,
                    kInvRenderExtent);
+      gl.BindFramebuffer(GL_FRAMEBUFFER, m_fbo);
       glViewport(0, 0, kRenderExtent, kRenderExtent);
       glEnable(GL_SCISSOR_TEST);
       gl.BindVertexArray(m_rasterVao);
@@ -1214,16 +1330,17 @@ class GSOpenGLBackend final : public GSRasterBackend {
           boundSc = dr.scissor;
         }
         glDrawArrays(dr.isLine ? GL_LINES : GL_TRIANGLES,
-                     static_cast<GLint>(dr.firstVert),
+                     static_cast<GLint>(vertSliceVerts + dr.firstVert),
                      static_cast<GLsizei>(dr.vertCount));
       }
       glDisable(GL_SCISSOR_TEST);
-      gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                       GL_TEXTURE_FETCH_BARRIER_BIT);
+      gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
       m_dirtyDrawPages.clear();
       m_texFlushPending = false;
     }
 
+    m_ringFences[ring] = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    m_ringIdx = (m_ringIdx + 1u) % kRingSlots;
     clearSegmentTracking();
   }
 
@@ -1238,8 +1355,8 @@ class GSOpenGLBackend final : public GSRasterBackend {
             ? 6u
             : (isLine ? 2u : 3u);
 
-    if (m_cpuVerts.size() + vertsNeeded > kMaxVertices ||
-        m_cpuDrawStates.size() + 1u > kMaxDrawStates) {
+    if (m_cpuVerts.size() + vertsNeeded > kMaxVerticesPerSlice ||
+        m_cpuDrawStates.size() + 1u > kMaxDrawStatesPerSlice) {
       flushSegmentOnGlThread();
     }
 
@@ -1285,7 +1402,8 @@ class GSOpenGLBackend final : public GSRasterBackend {
         m_segDraws.back().scissor.y == sc.y &&
         m_segDraws.back().scissor.w == sc.w &&
         m_segDraws.back().scissor.h == sc.h &&
-        m_segDraws.back().firstVert + m_segDraws.back().vertCount == vertStart) {
+        m_segDraws.back().firstVert + m_segDraws.back().vertCount ==
+            vertStart) {
       m_segDraws.back().vertCount += vertsNeeded;
     } else {
       m_segDraws.push_back({vertStart, vertsNeeded, isLine, sc});
@@ -1332,37 +1450,32 @@ class GSOpenGLBackend final : public GSRasterBackend {
         computePageSpan(tex0.cbp, srcW, tex0.cpsm, 0u, 0u, maxX, maxY);
 
     if (m_segHazards.drawWritePages.overlapsSpan(clutSpan) ||
+        m_segCluts.size() >= kMaxClutOpsPerSlice ||
         m_curClutSlot + 1u >= kGlClutSlots) {
       flushSegmentOnGlThread();
       if (m_curClutSlot + 1u >= kGlClutSlots) {
         const GlProcs& gl = m_ctx.gl();
         gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                         GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        gl.BindBuffer(GL_COPY_READ_BUFFER, m_clutBuf);
-        gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_clutBuf);
-        gl.CopyBufferSubData(
-            GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
-            static_cast<GLintptr>(m_curClutSlot) * kGlClutSlotBytes, 0,
-            kGlClutSlotBytes);
+                         GL_SHADER_STORAGE_BARRIER_BIT);
+        gl.BindBuffer(GL_COPY_READ_BUFFER, m_hwClutBuf);
+        gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_clutSnapBuf);
+        gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                             kGlClutSlotBytes);
         m_curClutSlot = 0u;
       }
     }
 
-    const uint32_t prevSlot = m_curClutSlot;
     ++m_curClutSlot;
-    const bool fourBit = isFourBitIndexedPsm(tex0.psm);
-    ClutOp op{};
-    op.prevSlot = prevSlot;
-    op.entryCount = fourBit ? 16u : 256u;
-    op.params[0] = tex0.cbp;
-    op.params[1] = tex0.cpsm;
-    op.params[2] = tex0.csm;
-    op.params[3] = tex0.csa;
-    op.params[4] = tex0.psm;
-    op.params[5] = texclut.cbw;
-    op.params[6] = texclut.cou;
-    op.params[7] = texclut.cov;
-    op.params[8] = m_curClutSlot;
+    ClutLoadOp op{};
+    op.cbp = tex0.cbp;
+    op.cpsm = tex0.cpsm;
+    op.csm = tex0.csm;
+    op.csa = tex0.csa;
+    op.sourcePsm = tex0.psm;
+    op.cbw = texclut.cbw;
+    op.cou = texclut.cou;
+    op.cov = texclut.cov;
+    op.dstSlot = m_curClutSlot;
     m_segCluts.push_back(op);
     m_segHazards.clutReadPages.markSpan(clutSpan);
     ++m_statCluts;
@@ -1403,7 +1516,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
       const uint32_t pixels = std::min(totalNibbles, remPixels);
       const uint32_t outBytes = (pixels + 1u) / 2u;
       const uint32_t alignedBytes = (outBytes + 3u) & ~3u;
-      if (m_cpuUploadStaging.size() + alignedBytes > kUploadStagingBytes) {
+      if (m_cpuUploadStaging.size() + alignedBytes > kUploadStagingPerSlice) {
         flushSegmentOnGlThread();
       }
       const uint32_t srcOffset =
@@ -1454,7 +1567,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
       return;
     }
     const uint32_t alignedBytes = (consumedBytes + 3u) & ~3u;
-    if (m_cpuUploadStaging.size() + alignedBytes > kUploadStagingBytes) {
+    if (m_cpuUploadStaging.size() + alignedBytes > kUploadStagingPerSlice) {
       flushSegmentOnGlThread();
     }
     const uint32_t srcOffset = static_cast<uint32_t>(m_cpuUploadStaging.size());
@@ -1501,15 +1614,11 @@ class GSOpenGLBackend final : public GSRasterBackend {
         m_segHazards.clutReadPages.overlapsSpan(dstSpan) ||
         m_segHazards.zReadPages.overlapsSpan(dstSpan) ||
         (differentTransfer && m_segHazards.uploadPages.overlapsSpan(dstSpan))) {
-      // Save newly-staged upload bytes across the flush!
-      const uint32_t bytesLen =
-          static_cast<uint32_t>(m_cpuUploadStaging.size()) - srcByteOffset;
       std::vector<uint8_t> saved(m_cpuUploadStaging.begin() + srcByteOffset,
                                  m_cpuUploadStaging.end());
       m_cpuUploadStaging.resize(srcByteOffset);
       flushSegmentOnGlThread();
       m_cpuUploadStaging.swap(saved);
-      (void)bytesLen;
       srcByteOffset = 0u;
     }
 
@@ -1524,7 +1633,6 @@ class GSOpenGLBackend final : public GSRasterBackend {
     op.params[7] = pixelCount;
     op.params[8] = srcByteOffset;
     op.params[9] = srcNibbleOffset;
-    op.params[10] = std::min<uint32_t>(pixelCount, 1024u);
     m_segUploads.push_back(op);
     m_segHazards.uploadPages.markSpan(dstSpan);
     m_segLastUploadSeq = m_transferSeq;
@@ -1561,24 +1669,23 @@ class GSOpenGLBackend final : public GSRasterBackend {
         m_transfer.trxpos.dir,     0u,
     };
 
-    gl.BindImageTexture(1, m_scratchTex, 0, GL_FALSE, 0, GL_READ_WRITE,
-                        GL_R32UI);
+    const GLuint gx = (rrw + 15u) / 16u;
+    const GLuint gy = (rrh + 15u) / 16u;
     gl.UseProgram(m_programs.blitL2L().id);
     if (!spansOverlap(srcSpan, dstSpan)) {
       p[13] = 0u;
       gl.Uniform1uiv(m_programs.blitL2L().uParams, 14, p);
-      drawQuad(static_cast<GLsizei>(rrw), static_cast<GLsizei>(rrh));
+      gl.DispatchCompute(gx, gy, 1u);
     } else {
       p[13] = 1u;
       gl.Uniform1uiv(m_programs.blitL2L().uParams, 14, p);
-      drawQuad(static_cast<GLsizei>(rrw), static_cast<GLsizei>(rrh));
-      gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+      gl.DispatchCompute(gx, gy, 1u);
+      gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
       p[13] = 2u;
       gl.Uniform1uiv(m_programs.blitL2L().uParams, 14, p);
-      drawQuad(static_cast<GLsizei>(rrw), static_cast<GLsizei>(rrh));
+      gl.DispatchCompute(gx, gy, 1u);
     }
-    gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                     GL_TEXTURE_FETCH_BARRIER_BIT);
+    gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     m_transferState.copiedPixels = rrw * rrh;
     m_transferState.direction = 3u;
   }
@@ -1606,22 +1713,22 @@ class GSOpenGLBackend final : public GSRasterBackend {
       uint32_t p[7] = {m_transfer.bitbltbuf.sbp, sbw, spsm,
                        m_transfer.trxpos.ssax, m_transfer.trxpos.ssay, rrw,
                        rrh};
-      gl.BindImageTexture(1, m_presentTex, 0, GL_FALSE, 0, GL_WRITE_ONLY,
-                          GL_R32UI);
       gl.UseProgram(m_programs.readbackL2H().id);
       gl.Uniform1uiv(m_programs.readbackL2H().uParams, 7, p);
-      drawQuad(static_cast<GLsizei>(rrw), static_cast<GLsizei>(rrh));
-      gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                       GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_presentBuf);
-      gl.GetBufferSubData(GL_TEXTURE_BUFFER, 0,
-                          static_cast<GLsizeiptr>(total) * 4, vals.data());
+      gl.DispatchCompute((rrw + 15u) / 16u, (rrh + 15u) / 16u, 1u);
+      gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+      const GLsizeiptr copyBytes = static_cast<GLsizeiptr>(total) * 4;
+      gl.BindBuffer(GL_COPY_READ_BUFFER, m_readbackGpuBuf);
+      gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_readbackHostBuf);
+      gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                           copyBytes);
+      gl.GetBufferSubData(GL_COPY_WRITE_BUFFER, 0, copyBytes, vals.data());
     } else {
       std::vector<uint8_t> vram(kVramBytes);
       gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                       GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-      gl.BindBuffer(GL_TEXTURE_BUFFER, m_vramBuf);
-      gl.GetBufferSubData(GL_TEXTURE_BUFFER, 0, kVramBytes, vram.data());
+                       GL_SHADER_STORAGE_BARRIER_BIT);
+      gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_vramBuf);
+      gl.GetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, kVramBytes, vram.data());
       for (uint32_t i = 0u; i < total; ++i) {
         vals[i] = readVramHost(vram.data(), spsm, m_transfer.bitbltbuf.sbp, sbw,
                                (i % rrw) + m_transfer.trxpos.ssax,
@@ -1695,12 +1802,12 @@ class GSOpenGLBackend final : public GSRasterBackend {
         y1,
         sixteen ? encodeFramePixelPSMCT16(r, g, b, a) : packRgba(r, g, b, a),
     };
+    const uint32_t w = x1 - x0 + 1u;
+    const uint32_t h = y1 - y0 + 1u;
     gl.UseProgram(m_programs.clear().id);
     gl.Uniform1uiv(m_programs.clear().uParams, 9, p);
-    drawQuad(static_cast<GLsizei>(x1 - x0 + 1u),
-             static_cast<GLsizei>(y1 - y0 + 1u));
-    gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                     GL_TEXTURE_FETCH_BARRIER_BIT);
+    gl.DispatchCompute((w + 15u) / 16u, (h + 15u) / 16u, 1u);
+    gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     m_dirtyDrawPages.markSpan(computePageSpan(fbp, fbw, psm, x0, y0, x1, y1));
   }
 
@@ -1708,18 +1815,25 @@ class GSOpenGLBackend final : public GSRasterBackend {
                            uint32_t y, uint32_t value) {
     flushSegmentOnGlThread();
     const GlProcs& gl = m_ctx.gl();
-    gl.BindBuffer(GL_TEXTURE_BUFFER, m_uploadBuf);
-    gl.BufferSubData(GL_TEXTURE_BUFFER, 0, 4, &value);
-    uint32_t p[11] = {base, std::max(bw, 1u), psm & 0x3Fu, x, y, 1u,
-                      0u,   1u,               0u,          0u, 1u};
+    const uint32_t ring = m_ringIdx;
+    waitAndClearFence(m_ringFences[ring]);
+    const GLintptr sliceOff =
+        static_cast<GLintptr>(ring) * kUploadStagingPerSlice;
+    uploadRingSlice(m_uploadBuf, sliceOff, &value, 4);
+    gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, kBindUpload, m_uploadBuf,
+                       sliceOff, kUploadStagingPerSlice);
+    uint32_t p[10] = {base, std::max(bw, 1u), psm & 0x3Fu, x, y, 1u,
+                      0u,   1u,               0u,          0u};
     gl.UseProgram(m_programs.upload().id);
-    gl.Uniform1uiv(m_programs.upload().uParams, 11, p);
-    drawQuad(1, 1);
-    gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
-                     GL_TEXTURE_FETCH_BARRIER_BIT);
+    gl.Uniform1uiv(m_programs.upload().uParams, 10, p);
+    gl.DispatchCompute(1u, 1u, 1u);
+    gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    m_ringFences[ring] = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    m_ringIdx = (m_ringIdx + 1u) % kRingSlots;
   }
 
-  PresentationFrame presentOnGlThread(const GSPresentationRequest& req) {
+  bool buildPresentParams(const GSPresentationRequest& req,
+                          uint32_t (&p)[14], PresentationFrame& out) {
     const bool enable1 = (req.pmode & 1ull) != 0ull;
     const bool enable2 = (req.pmode & 2ull) != 0ull;
     const bool mmod = ((req.pmode >> 5u) & 1ull) != 0ull;
@@ -1738,11 +1852,10 @@ class GSOpenGLBackend final : public GSRasterBackend {
     decodeDisplaySize(req.display2, w2, h2);
     const bool valid1 = enable1 && hasDisplaySetup(req.display1, f1);
     const bool valid2 = enable2 && hasDisplaySetup(req.display2, f2);
-    if (!valid1 && !valid2) return {};
+    if (!valid1 && !valid2) return false;
 
-    flushSegmentOnGlThread();
-    PresentationFrame out{};
-    uint32_t p[14]{};
+    std::memset(p, 0, sizeof(p));
+    out = {};
     if (valid1 && valid2) {
       p[0] = std::max(w1, w2);
       p[1] = std::max(h1, h2);
@@ -1789,21 +1902,105 @@ class GSOpenGLBackend final : public GSRasterBackend {
     }
     out.width = p[0];
     out.height = p[1];
+    return true;
+  }
 
+  void harvestPresentSlot(PresentReadbackSlot& slot) {
+    if (!slot.pending) return;
+    waitAndClearFence(slot.fence);
     const GlProcs& gl = m_ctx.gl();
-    gl.BindImageTexture(1, m_presentTex, 0, GL_FALSE, 0, GL_WRITE_ONLY,
-                        GL_R32UI);
+    PresentationFrame frame{};
+    frame.width = slot.width;
+    frame.height = slot.height;
+    frame.displayFbp = slot.displayFbp;
+    frame.sourceFbp = slot.sourceFbp;
+    frame.usedPreferred = slot.usedPreferred;
+    frame.pixels.assign(kPresentBufBytes, 0u);
+    const GLsizeiptr copyBytes =
+        static_cast<GLsizeiptr>(frame.height) * kHostFrameWidth * 4;
+    gl.BindBuffer(GL_COPY_WRITE_BUFFER, slot.buf);
+    void* mapped =
+        gl.MapBufferRange(GL_COPY_WRITE_BUFFER, 0, copyBytes, GL_MAP_READ_BIT);
+    if (mapped) {
+      std::memcpy(frame.pixels.data(), mapped, static_cast<size_t>(copyBytes));
+      gl.UnmapBuffer(GL_COPY_WRITE_BUFFER);
+    } else {
+      gl.GetBufferSubData(GL_COPY_WRITE_BUFFER, 0, copyBytes,
+                          frame.pixels.data());
+    }
+    slot.pending = false;
+    {
+      std::lock_guard<std::mutex> plock(m_presentMutex);
+      m_latestPresent = std::move(frame);
+    }
+  }
+
+  void captureFrameAsyncOnGlThread(const GSPresentationRequest& req) {
+    // First harvest the next ring slot if it has a completed prior capture.
+    PresentReadbackSlot& slot = m_presentRing[m_presentRingIdx];
+    if (slot.pending) {
+      harvestPresentSlot(slot);
+    }
+
+    uint32_t p[14]{};
+    PresentationFrame meta{};
+    if (!buildPresentParams(req, p, meta)) return;
+
+    flushSegmentOnGlThread();
+    const GlProcs& gl = m_ctx.gl();
     gl.UseProgram(m_programs.present().id);
     gl.Uniform1uiv(m_programs.present().uParams, 14, p);
-    drawQuad(static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height));
-    gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                     GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    gl.DispatchCompute((meta.width + 15u) / 16u, (meta.height + 15u) / 16u, 1u);
+    gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const GLsizeiptr copyBytes =
+        static_cast<GLsizeiptr>(meta.height) * kHostFrameWidth * 4;
+    gl.BindBuffer(GL_COPY_READ_BUFFER, m_readbackGpuBuf);
+    gl.BindBuffer(GL_COPY_WRITE_BUFFER, slot.buf);
+    gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                         copyBytes);
 
-    out.pixels.assign(kPresentBufBytes, 0u);
-    gl.BindBuffer(GL_TEXTURE_BUFFER, m_presentBuf);
+    slot.width = meta.width;
+    slot.height = meta.height;
+    slot.displayFbp = meta.displayFbp;
+    slot.sourceFbp = meta.sourceFbp;
+    slot.usedPreferred = meta.usedPreferred;
+    slot.fence = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    slot.pending = true;
+    ++m_statPresents;
+
+    // On the very first frame, harvest immediately so MainThread has an image
+    // right away instead of showing a blank/magenta startup frame.
+    bool hasLatest = false;
+    {
+      std::lock_guard<std::mutex> plock(m_presentMutex);
+      hasLatest = static_cast<bool>(m_latestPresent);
+    }
+    if (!hasLatest) {
+      harvestPresentSlot(slot);
+    }
+    m_presentRingIdx = (m_presentRingIdx + 1u) % kPresentRingSlots;
+  }
+
+  PresentationFrame presentSyncOnGlThread(const GSPresentationRequest& req) {
+    uint32_t p[14]{};
+    PresentationFrame out{};
+    if (!buildPresentParams(req, p, out)) return {};
+
+    flushSegmentOnGlThread();
+    const GlProcs& gl = m_ctx.gl();
     const GLsizeiptr copyBytes =
         static_cast<GLsizeiptr>(out.height) * kHostFrameWidth * 4;
-    gl.GetBufferSubData(GL_TEXTURE_BUFFER, 0, copyBytes, out.pixels.data());
+    gl.UseProgram(m_programs.present().id);
+    gl.Uniform1uiv(m_programs.present().uParams, 14, p);
+    gl.DispatchCompute((out.width + 15u) / 16u, (out.height + 15u) / 16u, 1u);
+    gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    out.pixels.assign(kPresentBufBytes, 0u);
+    gl.BindBuffer(GL_COPY_READ_BUFFER, m_readbackGpuBuf);
+    gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_readbackHostBuf);
+    gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                         copyBytes);
+    gl.GetBufferSubData(GL_COPY_WRITE_BUFFER, 0, copyBytes, out.pixels.data());
 
     if (!out.usedPreferred && out.displayFbp == 0u &&
         isFrameAllBlack(out.pixels, out.width, out.height)) {
@@ -1818,13 +2015,15 @@ class GSOpenGLBackend final : public GSRasterBackend {
         ap[6] = cand.psm;
         ap[8] = out.width | (out.height << 16u);
         gl.Uniform1uiv(m_programs.present().uParams, 14, ap);
-        drawQuad(static_cast<GLsizei>(out.width),
-                 static_cast<GLsizei>(out.height));
-        gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT |
-                         GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        gl.DispatchCompute((out.width + 15u) / 16u, (out.height + 15u) / 16u,
+                           1u);
+        gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
         std::vector<uint8_t> altPx(kPresentBufBytes, 0u);
-        gl.BindBuffer(GL_TEXTURE_BUFFER, m_presentBuf);
-        gl.GetBufferSubData(GL_TEXTURE_BUFFER, 0, copyBytes, altPx.data());
+        gl.BindBuffer(GL_COPY_READ_BUFFER, m_readbackGpuBuf);
+        gl.BindBuffer(GL_COPY_WRITE_BUFFER, m_readbackHostBuf);
+        gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                             copyBytes);
+        gl.GetBufferSubData(GL_COPY_WRITE_BUFFER, 0, copyBytes, altPx.data());
         if (!isFrameAllBlack(altPx, out.width, out.height)) {
           out.pixels.swap(altPx);
           out.sourceFbp = cand.fbp;
@@ -1859,17 +2058,24 @@ class GSOpenGLBackend final : public GSRasterBackend {
   bool m_async = false;
   bool m_perfLog = false;
 
-  GLuint m_dummyFbo = 0u;
-  GLuint m_dummyRbo = 0u;
-  GLuint m_quadVao = 0u;
+  GLuint m_fbo = 0u;
+  GLuint m_fallbackRbo = 0u;
   GLuint m_rasterVao = 0u;
   GLuint m_vertexBuf = 0u;
-  GLuint m_vramBuf = 0u, m_vramTex = 0u;
-  GLuint m_scratchBuf = 0u, m_scratchTex = 0u;
-  GLuint m_clutBuf = 0u, m_clutTex = 0u;
-  GLuint m_drawStateBuf = 0u, m_drawStateTex = 0u;
-  GLuint m_uploadBuf = 0u, m_uploadTex = 0u;
-  GLuint m_presentBuf = 0u, m_presentTex = 0u;
+  GLuint m_vramBuf = 0u;
+  GLuint m_scratchBuf = 0u;
+  GLuint m_hwClutBuf = 0u;
+  GLuint m_clutSnapBuf = 0u;
+  GLuint m_drawStateBuf = 0u;
+  GLuint m_uploadBuf = 0u;
+  GLuint m_clutOpsBuf = 0u;
+  GLuint m_readbackGpuBuf = 0u;
+  GLuint m_readbackHostBuf = 0u;
+
+  std::array<GLsync, kRingSlots> m_ringFences{};
+  uint32_t m_ringIdx = 0u;
+  std::array<PresentReadbackSlot, kPresentRingSlots> m_presentRing{};
+  uint32_t m_presentRingIdx = 0u;
 
   // Producer staging (GameThread only)
   CmdChunk m_localChunk;
@@ -1898,7 +2104,7 @@ class GSOpenGLBackend final : public GSRasterBackend {
   std::vector<GpuDrawState> m_cpuDrawStates;
   std::vector<uint8_t> m_cpuUploadStaging;
   std::vector<UploadOp> m_segUploads;
-  std::vector<ClutOp> m_segCluts;
+  std::vector<ClutLoadOp> m_segCluts;
   std::vector<DrawRange> m_segDraws;
   SegmentHazardTracker m_segHazards{};
   uint64_t m_transferSeq = 0u;
