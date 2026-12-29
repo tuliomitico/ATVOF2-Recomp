@@ -53,7 +53,8 @@ class TestParityBoot(unittest.TestCase):
             "0x003685F8",  # fabs (double GPR ABI)
             "0x00368650",  # floor (double GPR ABI)
             "0x00368D18",  # sin (double GPR ABI)
-            "0x0036E7A0",  # guest PRNG (updates _rand_next in RDRAM)
+            "0x0036E788",  # guest PRNG seed (srand, updates _rand_next)
+            "0x0036E7A0",  # guest PRNG (rand, updates _rand_next in RDRAM)
         ):
             self.assertNotIn(lifted_addr, stubs_block)
 
