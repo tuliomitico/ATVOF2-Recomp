@@ -18,6 +18,15 @@ jobs:
         run: poetry install --no-root
       - name: Run drift-prevention audit
         run: poetry run python scripts/check_no_drift.py
+      - name: Check Python formatting (black)
+        run: >-
+          poetry run black --check
+          --exclude '(\.venv|assets|build|extracted|generated|mc0|mc1|private|roms|third_party|native/ps2_runtime|native/ps2_iop|tools/ps2recomp)'
+          .
+      - name: Lint Python tooling (pylint errors)
+        run: >-
+          poetry run pylint --errors-only
+          scripts tests/python tools/oracle/verify_oracle.py tools/isa_fuzzer
       - name: Validate manifest and RAM map JSON
         run: |
           poetry run python -m json.tool docs/binary-manifest.json > /dev/null

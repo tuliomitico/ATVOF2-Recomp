@@ -53,9 +53,11 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   poetry run python -m unittest tests.python.test_check_no_drift -v
   poetry run python -m unittest tests.python.test_parity_boot -v
   ```
-- **Exact CI checks** (`.github/workflows/ci.yml` — run all four before finishing):
+- **Exact CI checks** (`.github/workflows/ci.yml` — run all six before finishing):
   ```bash
   poetry run python scripts/check_no_drift.py
+  poetry run black --check --exclude '(\.venv|assets|build|extracted|generated|mc0|mc1|private|roms|third_party|native/ps2_runtime|native/ps2_iop|tools/ps2recomp)' .
+  poetry run pylint --errors-only scripts tests/python tools/oracle/verify_oracle.py tools/isa_fuzzer
   poetry run python -m json.tool docs/binary-manifest.json > /dev/null
   poetry run python -m json.tool docs/ram-map.json > /dev/null
   poetry run python tools/oracle/verify_oracle.py tools/oracle/fixtures/boot_300f.oracle.jsonl 300
