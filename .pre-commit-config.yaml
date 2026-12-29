@@ -1,0 +1,41 @@
+# Python pre-commit hooks (no Node/Bun required; `clang-format` needed for C/C++).
+# Setup (reproducible via Poetry/mise):
+#   poetry install --no-root          # or: mise exec -- poetry install --no-root
+#   poetry run pre-commit install     # or: .venv/bin/pre-commit install
+# Run manually on all files:
+#   poetry run pre-commit run --all-files
+repos:
+  - repo: local
+    hooks:
+      - id: check-no-drift
+        name: Deterministic drift-prevention audit
+        entry: .venv/bin/python scripts/check_no_drift.py
+        language: system
+        pass_filenames: false
+
+      - id: validate-docs-json
+        name: Validate binary manifest and RAM map JSON
+        entry: .venv/bin/python -m json.tool
+        language: system
+        files: ^docs/(binary-manifest|ram-map)\.json$
+
+      - id: black-check
+        name: Check Python formatting (black)
+        entry: .venv/bin/black --check
+        language: system
+        types: [python]
+        exclude: ^(\.venv|assets|build|extracted|generated|mc0|mc1|private|roms|third_party|native/ps2_runtime|native/ps2_iop|tools/ps2recomp)/
+
+      - id: pylint-errors
+        name: Lint Python tooling (pylint --errors-only)
+        entry: .venv/bin/pylint --errors-only
+        language: system
+        types: [python]
+        files: ^(scripts|tests/python|tools/isa_fuzzer|tools/oracle)/
+
+      - id: clang-format-check
+        name: Check C/C++ formatting (clang-format)
+        entry: clang-format --dry-run --Werror
+        language: system
+        types_or: [c, c++]
+        exclude: ^(\.venv|assets|build|build-|extracted|generated|mc0|mc1|native/gpu/shaders|native/ps2_iop|native/ps2_runtime|private|roms|third_party|tools/oracle/build|tools/ps2recomp/|tools/oracle/libretro_minimal\.h)

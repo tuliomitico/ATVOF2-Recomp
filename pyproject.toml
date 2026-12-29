@@ -12,6 +12,7 @@ package-mode = false
 black = ">=24.0"
 pylint = ">=3.0"
 unicorn = ">=2.0"
+pre-commit = "^4.7.0"
 
 [tool.black]
 # Google Python Style Guide (Section 3.2 & 3.4): 80-char lines, 4-space indents.
