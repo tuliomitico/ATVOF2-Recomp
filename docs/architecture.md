@@ -69,9 +69,9 @@ The former pre-vendoring runtime overrides are now integrated directly into
     device-local swizzled VRAM SSBO, `VK_EXT_fragment_shader_interlock`
     (`pixel_interlock_ordered`) for exact read-modify-write blending/depth,
     3-phase hoisted segment batching (uploads -> batched `gs_clut_load.comp` ->
-    render pass), async `VkGSThread` command staging, and 7 GLSL shaders under
-    `vulkan/shaders/` compiled via `glslc` and embedded by
-    `native/ps2_runtime/cmake/SpirvToHeader.cmake`.
+    render pass), async `VkGSThread` command staging, and 8 GLSL shaders (plus
+    shared `gs_vram_common.glsl`) under `vulkan/shaders/` compiled via `glslc`
+    and embedded by `native/ps2_runtime/cmake/SpirvToHeader.cmake`.
   - `GSOpenGLBackend` (`opengl/gs_gl_context.{h,cpp}`,
     `opengl/gs_gl_programs.cpp`, gated by `PS2X_ENABLE_OPENGL_GS=ON`): Uses a
     standalone headless OpenGL 4.2 Core context (EGL -> GLX pbuffer, decoupled
