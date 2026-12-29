@@ -9,7 +9,8 @@ how to run every verification target.
 ### Strict C++ compilation flags
 
 In `native/CMakeLists.txt`, `ATV2_STRICT_FLAGS` compiles `atv2_subsystems`,
-`atv2_generated`, `atv2_recomp`, and `atv2_subsystem_tests` with:
+`atv2_generated`, `atv2_recomp`, `atv2_subsystem_tests`, `atv2_vu1_tests`, and
+`atv2_runtime_tests` with:
 
 - `-fno-strict-aliasing`
 - `-fno-fast-math`
@@ -108,15 +109,16 @@ You can also run any native test binary directly:
 `GsGifDecoder`, `VulkanRenderer` (loading SPIR-V shaders from `build/shaders`),
 `Spu2Dsp`, and `enhancement_hooks`.
 
-`atv2_vu1_tests` runs 16 bit-exact conformance tests comparing
+`atv2_vu1_tests` runs 17 bit-exact conformance tests comparing
 `FastVU1Interpreter` and `VU1BlockJit` against `PS2Recomp`'s reference
 `VU1Interpreter`, covering FMAC overflow and flags, `CLIP`/`FDIV`/`EFU`/waits,
 upper shadow and branch VI delay hazards, self-loops, `XGKICK` transitions and
 double-buffered overlaps, `JR`/`JALR` immediate VI writes and flag-scan parity,
 inlined ops and `ACC` caching, MAC-only JIT and `FMAND` parity, inline
 `CLIP`/`EFU` parity, high `VF16..VF31` EFU register decoding, chronological
-`m_flag_pipeline` commit order, and RZ `MADD`/`MSUB`/`OPMSUB` saturation plus
-`MAX`/`MINI`/`ABS` edge cases.
+`m_flag_pipeline` commit order, RZ `MADD`/`MSUB`/`OPMSUB` saturation plus
+`MAX`/`MINI`/`ABS` edge cases, and long microprogram loops exceeding the former
+`65536`-cycle budget.
 
 `atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs 15 regression
 tests against `ps2_runtime` and `ps2_iop`: recursive `dispatchGuestBranch()`
@@ -179,12 +181,14 @@ make -C tools/oracle
 
 ## Continuous integration checks
 
-The GitHub Actions workflow in `.github/workflows/ci.yml` runs these four
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs these six
 checks on every push and pull request:
 
 1. `poetry run python scripts/check_no_drift.py`
-2. JSON syntax validation for `docs/binary-manifest.json` and
+2. `poetry run black --check --exclude '(\.venv|assets|build|extracted|generated|mc0|mc1|private|roms|third_party|native/ps2_runtime|native/ps2_iop|tools/ps2recomp)' .`
+3. `poetry run pylint --errors-only scripts tests/python tools/oracle/verify_oracle.py tools/isa_fuzzer`
+4. JSON syntax validation for `docs/binary-manifest.json` and
    `docs/ram-map.json`
-3. Oracle verification with `tools/oracle/verify_oracle.py` on
+5. Oracle verification with `tools/oracle/verify_oracle.py` on
    `tools/oracle/fixtures/boot_300f.oracle.jsonl` (300 frames)
-4. `poetry run python -m unittest discover -s tests/python -p "test_*.py" -v`
+6. `poetry run python -m unittest discover -s tests/python -p "test_*.py" -v`

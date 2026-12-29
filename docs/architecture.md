@@ -7,7 +7,7 @@ runtime layers:
 1. **Interactive play runtime (`PS2Runtime`)**: Powers `--play` mode using
    the vendored `native/ps2_runtime/` and `native/ps2_iop/` libraries for
    windowing, display presentation, GS rasterization (defaulting to Vulkan 1.3
-   `GSVulkanBackend` -> OpenGL 4.2 Core `GSOpenGLBackend` -> CPU
+   `GSVulkanBackend` -> OpenGL 4.3 Core `GSOpenGLBackend` -> CPU
    `FastAsyncGSBackend`), audio, gamepad input, and ISO/Memory Card I/O.
 2. **Deterministic native subsystems (`atv2_subsystems`)**: Provides isolated,
    wall-clock-free Emotion Engine HLE, GS/GIF decoding, standalone Vulkan
@@ -45,26 +45,34 @@ immediately after `loadELF()`, and installs one ATV2-specific guard:
 The former pre-vendoring runtime overrides are now integrated directly into
 `native/ps2_runtime/`, `native/ps2_iop/`, and `recomp/atv2_scus_972_11.toml`:
 
-- **MPEG audio backpressure and EOF (`native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`, `sceMpegIsEnd@0x003584B0` stub)**:
+- **MPEG audio backpressure and EOF
+  (`native/ps2_runtime/src/lib/Kernel/Stubs/MPEG.cpp`,
+  `sceMpegIsEnd@0x003584B0` stub)**:
   Fixes `kMpegStrPCM`/`kMpegStrADPCM` constants (`2`/`3`), dispatches
   `private_stream_1` (`0xBD`) audio callbacks synchronously on a scratch frame
   below `$sp` with packet-boundary backpressure, and finalizes stream EOF on
   MPEG Program End (`0xB9`).
-- **GS `TEST.ZTE` support (`native/ps2_runtime/src/lib/gs/gs_cpu_backend.cpp`)**:
+- **GS `TEST.ZTE` support
+  (`native/ps2_runtime/src/lib/gs/gs_cpu_backend.cpp`)**:
   Honors `TEST.ZTE` (bit 16) in `MakePixelPipeline()` so `ZTE=0` (`0x1001`)
   disables depth testing and renders `.PSS` movie frames visibly.
-- **IOP `WaitEventFlag` & shared EE/IOP LBN resolution (`native/ps2_iop/src/emulator/core/iop_kernel.cpp`, `native/ps2_runtime/src/lib/iso_lbn_map.cpp`, `Helpers/Support.h`)**:
+- **IOP `WaitEventFlag` & shared EE/IOP LBN resolution
+  (`native/ps2_iop/src/emulator/core/iop_kernel.cpp`,
+  `native/ps2_runtime/src/lib/iso_lbn_map.cpp`, `Helpers/Support.h`)**:
   Returns `KE_EVF_ILPAT` (`-423`) without blocking when
   `WaitEventFlag`/`PollEventFlag` is called with `bits == 0`, and resolves real
   ISO9660 or `IopCdvd` virtual-ISO LBNs directly in `registerCdFile()`.
-- **Fast VU1 interpreter and JIT (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`)**:
+- **Fast VU1 interpreter and JIT
+  (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`)**:
   Integrated into `PS2Runtime` as the default VU1 backend (`PS2X_VU1_FAST=0`
   falls back to the reference `VU1Interpreter`).
 - **GS rasterizer backend chain (`native/ps2_runtime/src/lib/gs/`)**:
-  `PS2Runtime::run()` selects **Vulkan 1.3 (`GSVulkanBackend`) -> OpenGL 4.2
+  `PS2Runtime::run()` selects **Vulkan 1.3 (`GSVulkanBackend`) -> OpenGL 4.3
   Core (`GSOpenGLBackend`) -> CPU (`FastAsyncGSBackend`)** (override via
   `PS2X_GS_BACKEND=vulkan|opengl|cpu`; `PS2X_GS_ASYNC=0` runs the CPU backend
-  synchronously).
+  synchronously). Both GPU backends share `SegmentHazardTracker`
+  (`vulkan/gs_vk_types.h`) to flush segments on WAR, unconditional RAW, target
+  layout changes, and self-aliasing feedback draws.
   - `GSVulkanBackend` (`vulkan/gs_vk_context.{h,cpp}`): Uses a unified 4 MiB
     device-local swizzled VRAM SSBO, `VK_EXT_fragment_shader_interlock`
     (`pixel_interlock_ordered`) for exact read-modify-write blending/depth,
@@ -73,11 +81,15 @@ The former pre-vendoring runtime overrides are now integrated directly into
     shared `gs_vram_common.glsl`) under `vulkan/shaders/` compiled via `glslc`
     and embedded by `native/ps2_runtime/cmake/SpirvToHeader.cmake`.
   - `GSOpenGLBackend` (`opengl/gs_gl_context.{h,cpp}`,
-    `opengl/gs_gl_programs.cpp`, gated by `PS2X_ENABLE_OPENGL_GS=ON`): Uses a
-    standalone headless OpenGL 4.2 Core context (EGL -> GLX pbuffer, decoupled
-    from raylib's GL 3.3 context), `GL_TEXTURE_BUFFER` `uimageBuffer` VRAM,
-    fullscreen-triangle passes on a dummy 2048x2048 FBO, and automatic
-    interlock probing (`ARB` -> `NV` -> `INTEL` -> disabled).
+    `opengl/gs_gl_programs.cpp`, gated by `PS2X_ENABLE_OPENGL_GS=ON`): Uses
+    OpenGL 4.3 Core SSBOs (`bindings 0..7`) with 4 MiB swizzled VRAM and 3-slot
+    streaming rings, 6 GLSL 430 compute shaders (`upload`, batched `clutLoad`,
+    `blitL2L`, `clear`, `present`, `readbackL2H`), an attachmentless 2048x2048
+    FBO (with automatic `GL_R8` RBO fallback), a headless context created and
+    destroyed exclusively inside `GlGSThread` (never touching raylib's GL 3.3 /
+    GLFW context, rejecting software renderers), a 2-slot `GLsync` `Present()`
+    readback ring, and automatic interlock probing (`ARB` -> `NV` -> `INTEL` ->
+    disabled).
   - `FastAsyncGSBackend` (`gs_fast_async_backend.cpp`): CPU fallback with lazy
     512-page `TEXFLUSH` tracking, depth-free Z-alias unblocking,
     degenerate/offscreen primitive culling, and scanline-hoisted

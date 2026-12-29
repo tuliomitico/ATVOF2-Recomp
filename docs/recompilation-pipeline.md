@@ -126,8 +126,8 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml`,
   stub. Note that `sub_00376B78` is SCmd `0x21` (`sceCdPowerOff(int*)`), not
   `sceCdTrayReq`.
 - **Pinned `sceMpegIsEnd` stub**: Keep `sceMpegIsEnd@0x003584B0` pinned in
-  `recomp/atv2_scus_972_11.toml` `stubs` so `MPEG.cpp` reports stream EOF cleanly
-  when ATV2 opens `.PSS` streams with `endLbn=0xFFFFFFFF`.
+  `recomp/atv2_scus_972_11.toml` `stubs` so `MPEG.cpp` reports stream EOF
+  cleanly when ATV2 opens `.PSS` streams with `endLbn=0xFFFFFFFF`.
 - **Guest PRNG state**: `rand@0x0036E7A0` and `srand@0x0036E788` remain lifted
   MIPS functions (not host stubs) so `_rand_next` at `0x00412270` in guest
   RDRAM updates identically to hardware.
@@ -143,11 +143,12 @@ Keep these constraints in mind when updating `recomp/atv2_scus_972_11.toml`,
   allocated downward from `0x01F80000` don't collide with the main stack.
 - **R5900 software `double` ABI (`$a0` -> `$v0`)**: Because R5900 COP1 is
   single-precision only, 64-bit `double` arguments pass in GPR `$a0` and return
-  in GPR `$v0`. Do not re-add `cos@0x003684D0`, `fabs@0x003685F8`,
+  in GPR `$v0`. Don't re-add `cos@0x003684D0`, `fabs@0x003685F8`,
   `floor@0x00368650`, or `sin@0x00368D18` to `stubs` with FPU-register stubs;
-  they remain lifted guest code (and `native/ps2_runtime/src/lib/Kernel/Stubs/LibC.cpp`
-  uses `$a0` -> `$v0`) so the global `{cos, sin}` lookup table at `0x00498930`
-  and camera FOV math stay exact.
+  they remain lifted guest code (and
+  `native/ps2_runtime/src/lib/Kernel/Stubs/LibC.cpp` uses `$a0` -> `$v0`) so the
+  global `{cos, sin}` lookup table at `0x00498930` and camera FOV math stay
+  exact.
 
 ## Integrated PS2Recomp runtime optimizations
 
@@ -158,25 +159,29 @@ and `native/ps2_iop/` trees (see `THIRD_PARTY.md` for the full list):
 - **GS GPU backends, menu performance, and Z precision
   (`native/ps2_runtime/src/lib/gs/`)**: Adds the `GSVulkanBackend` (Vulkan 1.3
   with embedded SPIR-V shaders and `pixel_interlock_ordered`) and
-  `GSOpenGLBackend` (OpenGL 4.2 Core `uimageBuffer` fallback) hardware
-  rasterizers, integrates `FastAsyncGSBackend` (`gs_fast_async_backend.cpp`),
-  adds 512-bit `PageMask` bitmask tracking, `TargetSpanCache`/`TexSpanCache`
-  reuse, SSE4.1 `lerpTexels()`/`WriteSpanFor()`, Early-Z compaction,
-  `CT16`/`CT16S` scanline-hoisted uploads, cached `GSDrawState` and a `PACKED`
+  `GSOpenGLBackend` (OpenGL 4.3 Core SSBO + compute shaders + attachmentless
+  FBO fallback, with a `GlGSThread`-isolated context) hardware rasterizers
+  sharing `SegmentHazardTracker` (`vulkan/gs_vk_types.h`), integrates
+  `FastAsyncGSBackend` (`gs_fast_async_backend.cpp`), adds 512-bit `PageMask`
+  bitmask tracking, `TargetSpanCache`/`TexSpanCache` reuse, SSE4.1
+  `lerpTexels()`/`WriteSpanFor()`, Early-Z compaction, `CT16`/`CT16S`
+  scanline-hoisted uploads, cached `GSDrawState` and a `PACKED`
   `ST+RGBAQ+XYZF2/XYZ2` triangle fast path in `GS`, honors `TEST.ZTE` bit 16
   in `MakePixelPipeline()` (`ZTE=0` maps to `ZTST=ALWAYS`), and uses
   double-precision barycentric `Z` deltas in `GSCpuBackend::DrawTriangle()` to
   prevent 1-LSB holes on constant-depth mirrored UI quads.
 - **Integrated `FastVU1Interpreter` and `VU1BlockJit`
   (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`,
-  `native/ps2_runtime/src/lib/vu/vu1_jit.cpp`)**: Built into `ps2_runtime` as
-  the default VU1 backend (`PS2X_VU1_FAST=0` falls back to the reference
-  `VU1Interpreter`). Includes active-XGKICK circular-range store guards and
-  `cycle_credit = 1u`, sound `JR`/`JALR` flag-reachability dataflow, `ACC`
-  register caching in `xmm9`, inline `DIV`/`WAITQ`/`CLIP`/`EFU` fast paths,
-  5-bit `vu_fs` decoding for EFU opcodes `0x70..0x7E`, chronological
-  `m_flag_pipeline` commit sorting, and RZ product-saturation checks in
-  `MADD`/`MSUB`/`OPMSUB`.
+  `native/ps2_runtime/src/lib/vu/vu1_jit.cpp`,
+  `native/ps2_runtime/include/runtime/ps2_vu1.h`)**: Built into `ps2_runtime`
+  as the default VU1 backend (`PS2X_VU1_FAST=0` falls back to the reference
+  `VU1Interpreter`). Includes `VU1Interpreter::kDefaultMaxCycles = 4194304u`
+  (replacing the former `65536`-cycle cap that truncated long terrain clipping
+  strips), active-XGKICK circular-range store guards and `cycle_credit = 1u`,
+  sound `JR`/`JALR` flag-reachability dataflow, `ACC` register caching in
+  `xmm9`, inline `DIV`/`WAITQ`/`CLIP`/`EFU` fast paths, 5-bit `vu_fs` decoding
+  for EFU opcodes `0x70..0x7E`, chronological `m_flag_pipeline` commit sorting,
+  and RZ product-saturation checks in `MADD`/`MSUB`/`OPMSUB`.
 - **Aggressive logging disabled by default
   (`native/ps2_runtime/CMakeLists.txt`)**: Turns off
   `PS2X_ENABLE_AGRESSIVE_LOGS` by default to eliminate `PS_LOG_ENTRY` RAII

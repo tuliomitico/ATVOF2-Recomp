@@ -103,7 +103,7 @@
   "recompiler": {
     "toolchain": "PS2Recomp",
     "repository": "https://github.com/ran-j/PS2Recomp.git",
-    "ps2recomp_commit": "a25c97a4284aab547cbf6f50758238c8cf4ac827",
+    "ps2recomp_commit": "d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9",
     "config_path": "recomp/atv2_scus_972_11.toml",
     "generated_output_dir": "generated/ps2recomp",
     "compiler_flags": [

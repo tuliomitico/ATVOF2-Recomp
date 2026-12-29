@@ -15,12 +15,14 @@ libraries before configuring the build:
 - Vulkan loader and development headers.
 - FFmpeg development libraries (`libavformat`, `libavcodec`, `libswresample`,
   `libswscale`, and `libavutil`).
-- OpenGL, GLX, GLU, X11, and pthreads development packages.
+- OpenGL, EGL, GLX, GLU, X11, and pthreads development packages (`EGL` is
+  required to build the optional OpenGL 4.3 Core GS fallback).
 - Python 3.11 or newer and Poetry (the repository pins Python tooling in
   `pyproject.toml` and `poetry.toml`, using `.venv/`).
 - `bsdtar` or `7z` for extracting the ISO image.
 - `git` for CMake `FetchContent` dependencies (`raylib`, `ELFIO`, `toml11`,
-  `fmt`, `libdwarf`, `rabbitizer`) on first configure.
+  `fmt`, `libdwarf`, `rabbitizer`); network access is required on first
+  configure.
 
 ## Prepare Python dependencies and disc files
 
@@ -68,9 +70,9 @@ directly in this repository and built from a single unified CMake project:
    ```
 
 3. Reconfigure so CMake picks up `generated/ps2recomp/*.cpp`, then build all
-   native targets (`ps2_recomp`, `ps2_iop`, `ps2_runtime`, `atv2_shaders`,
-   `atv2_subsystems`, `atv2_generated`, `atv2_recomp`, `atv2_subsystem_tests`,
-   `atv2_vu1_tests`, and `atv2_runtime_tests`):
+   native targets (`ps2_recomp`, `ps2_iop`, `ps2_runtime`, `ps2_gs_vk_shaders`,
+   `atv2_shaders`, `atv2_subsystems`, `atv2_generated`, `atv2_recomp`,
+   `atv2_subsystem_tests`, `atv2_vu1_tests`, and `atv2_runtime_tests`):
 
    ```bash
    cmake -B build -G Ninja
@@ -91,18 +93,23 @@ Run the game with the following command:
 ```
 
 Play mode selects the GS rasterizer backend in the order **Vulkan 1.3 ->
-OpenGL 4.2 Core -> CPU (`FastAsyncGSBackend`)** and enables
+OpenGL 4.3 Core -> CPU (`FastAsyncGSBackend`)** and enables
 `FastVU1Interpreter` / `VU1BlockJit` by default. You can override runtime
 behavior with environment variables:
 
 - `PS2X_GS_BACKEND=vulkan|opengl|cpu`: Selects the preferred GS backend
   (`vulkan` by default; `gl` is accepted as an alias for `opengl`; OpenGL
-  support requires CMake option `PS2X_ENABLE_OPENGL_GS=ON`).
+  support requires CMake option `PS2X_ENABLE_OPENGL_GS=ON` and `EGL` headers).
 - `PS2X_GS_ASYNC=0`: Runs the CPU GS backend synchronously.
+- `PS2X_GS_THREADS=<N>` / `PS2X_GS_STATS=1`: Configures CPU GS worker thread
+  count and prints CPU rasterizer flush statistics.
 - `PS2X_VU1_FAST=0`: Falls back from `FastVU1Interpreter`/`VU1BlockJit` to the
   reference `VU1Interpreter`.
-- `PS2X_PERF_LOG=1`: Prints periodic 5-second `[vkgs]` / `[glgs]` and frame
-  performance stats.
+- `PS2X_PERF_LOG=1`: Prints periodic 5-second `[vkgs]` / `[glgs]`, VU1, and
+  frame performance stats.
+- `PS2X_GL_DEBUG=1`: Enables `GL_KHR_debug` messages from `GSOpenGLBackend`.
+- `PS2X_AUDIO_CAPTURE=<path>` / `PS2X_TRACE_CALLS=1`: Records SPU2 PCM output
+  to a WAV file or enables opt-in call tracing (`ps2_log.txt`).
 
 ### Play mode flags
 
