@@ -321,6 +321,10 @@ public:
     int setAlarm(uint16_t ticks, uint32_t handler, uint32_t argument, uint32_t gp, uint32_t sp);
     int cancelAlarm(int id);
     void queueInvocation(GuestInvocation invocation);
+    void postInvocation(GuestInvocation invocation);
+    void setAsyncIopMode(bool enabled) noexcept;
+    [[nodiscard]] bool asyncIopMode() const noexcept;
+    [[nodiscard]] bool isExecutorThread() const noexcept;
     [[noreturn]] void invokeCurrent(GuestInvocation invocation);
     [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
     [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
@@ -447,6 +451,8 @@ private:
     std::deque<EeEvent> m_events;
     std::vector<ScheduledEvent> m_deadlines;
     std::deque<GuestInvocation> m_pendingInvocations;
+    std::deque<GuestInvocation> m_externalInvocations;
+    std::atomic<bool> m_asyncIopMode{false};
     uint64_t m_eventSequence = 0;
     uint64_t m_invocationSequence = 0;
     uint64_t m_vsyncTick = 0;

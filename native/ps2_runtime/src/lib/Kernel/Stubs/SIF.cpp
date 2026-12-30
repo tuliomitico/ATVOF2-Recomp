@@ -264,10 +264,14 @@ namespace ps2_stubs
 
         try
         {
+            const bool onExecutor = runtime->eeScheduler().isExecutorThread();
             GuestInvocation invocation{};
             invocation.kind = GuestInvocationKind::SifCommand;
             invocation.tag = commandId;
-            invocation.context = runtime->cpu();
+            if (onExecutor)
+            {
+                invocation.context = runtime->cpu();
+            }
             invocation.context.pc = registered.function;
             SET_GPR_U32(&invocation.context, 4, packetAddress);
             SET_GPR_U32(&invocation.context, 5, registered.argument);
@@ -279,7 +283,14 @@ namespace ps2_stubs
             {
                 runtime->guestFree(packetAddress);
             };
-            runtime->eeScheduler().queueInvocation(std::move(invocation));
+            if (onExecutor)
+            {
+                runtime->eeScheduler().queueInvocation(std::move(invocation));
+            }
+            else
+            {
+                runtime->eeScheduler().postInvocation(std::move(invocation));
+            }
             return true;
         }
         catch (...)

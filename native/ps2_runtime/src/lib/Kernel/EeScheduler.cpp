@@ -123,6 +123,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
         m_events.clear();
         m_deadlines.clear();
         m_pendingInvocations.clear();
+        m_externalInvocations.clear();
     }
     m_eventSequence = 0;
     m_invocationSequence = 0;
@@ -364,9 +365,14 @@ void EeScheduler::postEvent(EeEvent event)
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
     advanceGuestCycles(cycles);
-    if (m_iopPendingEeCycles >= kIopBatchEeCycles)
+    if (!m_asyncIopMode.load(std::memory_order_relaxed) &&
+        m_iopPendingEeCycles >= kIopBatchEeCycles)
     {
         flushIopCycles();
+    }
+    else if (m_asyncIopMode.load(std::memory_order_relaxed))
+    {
+        m_iopPendingEeCycles = 0u;
     }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
@@ -402,6 +408,11 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {
     advanceGuestCycles(cycles);
+    if (m_asyncIopMode.load(std::memory_order_relaxed))
+    {
+        m_iopPendingEeCycles = 0u;
+        return;
+    }
     flushIopCycles();
 }
 
@@ -1135,6 +1146,32 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     m_checkpointPending.store(true, std::memory_order_release);
 }
 
+void EeScheduler::postInvocation(GuestInvocation invocation)
+{
+    {
+        std::lock_guard lock(m_eventMutex);
+        m_externalInvocations.push_back(std::move(invocation));
+        m_checkpointPending.store(true, std::memory_order_release);
+    }
+    m_eventCv.notify_one();
+}
+
+void EeScheduler::setAsyncIopMode(bool enabled) noexcept
+{
+    m_asyncIopMode.store(enabled, std::memory_order_release);
+}
+
+bool EeScheduler::asyncIopMode() const noexcept
+{
+    return m_asyncIopMode.load(std::memory_order_acquire);
+}
+
+bool EeScheduler::isExecutorThread() const noexcept
+{
+    return m_executorThread != std::thread::id{} &&
+           std::this_thread::get_id() == m_executorThread;
+}
+
 [[noreturn]] void EeScheduler::invokeCurrent(GuestInvocation invocation)
 {
     assertExecutor();
@@ -1790,9 +1827,16 @@ void EeScheduler::processPendingEvents()
         }
     }
     std::deque<EeEvent> pending;
+    std::deque<GuestInvocation> externalInvocations;
     {
         std::lock_guard lock(m_eventMutex);
         pending.swap(m_events);
+        externalInvocations.swap(m_externalInvocations);
+    }
+    for (GuestInvocation &invocation : externalInvocations)
+    {
+        invocation.sequence = ++m_invocationSequence;
+        m_pendingInvocations.push_back(std::move(invocation));
     }
     for (const EeEvent &event : pending)
     {
@@ -1803,7 +1847,7 @@ void EeScheduler::processPendingEvents()
         std::lock_guard lock(m_eventMutex);
         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
         const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
-        const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
+        const bool pendingWork = !m_events.empty() || !m_externalInvocations.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
         m_checkpointPending.store(pendingWork, std::memory_order_release);
     }
     applyPendingPreemption();
@@ -2044,7 +2088,7 @@ void EeScheduler::writeGuestU32(uint32_t address, uint32_t value)
 void EeScheduler::waitForEvent()
 {
     std::unique_lock lock(m_eventMutex);
-    if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+    if (!m_events.empty() || !m_externalInvocations.empty() || m_stopRequested.load(std::memory_order_acquire))
     {
         return;
     }
@@ -2085,6 +2129,7 @@ void EeScheduler::waitForEvent()
 
     const bool signaled = m_eventCv.wait_until(lock, hostDeadline, [this]()
                                                { return !m_events.empty() ||
+                                                        !m_externalInvocations.empty() ||
                                                         m_stopRequested.load(std::memory_order_acquire); });
     if (!signaled)
     {

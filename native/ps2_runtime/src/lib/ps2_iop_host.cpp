@@ -100,6 +100,11 @@ PS2IopHostAdapter::CallScope PS2IopHostAdapter::enterCall(R5900Context *context,
     return CallScope(*this, context, rdram);
 }
 
+std::unique_lock<std::recursive_mutex> PS2IopHostAdapter::lock() const
+{
+    return std::unique_lock<std::recursive_mutex>(m_callMutex);
+}
+
 bool PS2IopHostAdapter::guestRange(uint32_t address, size_t size, uint8_t *&begin) const
 {
     begin = nullptr;

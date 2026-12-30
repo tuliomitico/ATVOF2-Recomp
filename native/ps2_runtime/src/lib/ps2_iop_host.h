@@ -44,6 +44,7 @@ public:
 
     [[nodiscard]] CallScope enterCall(R5900Context *context,
                                       uint8_t *rdram = nullptr);
+    [[nodiscard]] std::unique_lock<std::recursive_mutex> lock() const;
 
     bool readGuest(uint32_t address, void *destination, size_t size) const override;
     bool writeGuest(uint32_t address, const void *source, size_t size) override;
@@ -94,7 +95,7 @@ private:
     bool guestRange(uint32_t address, size_t size, uint8_t *&begin) const;
 
     PS2Runtime &m_runtime;
-    std::recursive_mutex m_callMutex;
+    mutable std::recursive_mutex m_callMutex;
     R5900Context *m_activeContext = nullptr;
     uint8_t *m_activeRdram = nullptr;
     uint64_t m_activeToken = 0;
