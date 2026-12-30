@@ -28,6 +28,8 @@
 #include <limits>
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -647,6 +649,7 @@ PS2Runtime::~PS2Runtime()
     try
     {
         requestStop();
+        stopAsyncIopThread();
         m_iopSubsystem.reset();
         m_iopHost.reset();
 #if defined(PLATFORM_VITA)
@@ -702,16 +705,19 @@ bool PS2Runtime::stopIopModule(int32_t moduleId, int32_t *result)
 
 ps2x::iop::RpcAbi PS2Runtime::selectIopRpcAbi(const ps2x::iop::RpcAbiRequest &request) const
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem->selectRpcAbi(request);
 }
 
 int32_t PS2Runtime::findIopModuleByAddress(uint32_t iopAddress) const noexcept
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem->findModuleByAddress(iopAddress);
 }
 
 bool PS2Runtime::canBindIopRpc(uint32_t sid) const noexcept
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem->canBindRpc(sid);
 }
 
@@ -730,46 +736,61 @@ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransf
 
 void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
 {
+    auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
     m_iopSubsystem->runEeCycles(eeCycles);
 }
 
 void PS2Runtime::resetIop()
 {
+    auto lock = m_iopHost->lock();
     m_iopSubsystem->reset();
+}
+
+uint64_t PS2Runtime::iopCycles() const noexcept
+{
+    auto lock = m_iopHost->lock();
+    return m_iopSubsystem ? m_iopSubsystem->cycles() : 0u;
 }
 
 ps2x::iop::DebugSnapshot PS2Runtime::iopDebugSnapshot() const
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem->debugSnapshot();
 }
 
 uint32_t PS2Runtime::allocateIopMemory(uint32_t size, uint32_t alignment)
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem ? m_iopSubsystem->allocateMemory(size, alignment) : 0u;
 }
 
 bool PS2Runtime::freeIopMemory(uint32_t address)
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem && m_iopSubsystem->freeMemory(address);
 }
 
 bool PS2Runtime::readIopMemory(uint32_t address, void *destination, size_t size) const
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem && m_iopSubsystem->readMemory(address, destination, size);
 }
 
 bool PS2Runtime::writeIopMemory(uint32_t address, const void *source, size_t size)
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem && m_iopSubsystem->writeMemory(address, source, size);
 }
 
 bool PS2Runtime::zeroIopMemory(uint32_t address, size_t size)
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem && m_iopSubsystem->zeroMemory(address, size);
 }
 
 bool PS2Runtime::isIopMemoryRange(uint32_t address, size_t size) const
 {
+    auto lock = m_iopHost->lock();
     return m_iopSubsystem && m_iopSubsystem->isMemoryRange(address, size);
 }
 
@@ -2421,9 +2442,112 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
 void PS2Runtime::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_relaxed);
+    m_asyncIopStop.store(true, std::memory_order_release);
+    m_asyncIopCv.notify_all();
     if (m_eeScheduler)
     {
         m_eeScheduler->requestStop();
+    }
+}
+
+namespace
+{
+    bool isAsyncIopAudioEnabled() noexcept
+    {
+        const char *setting = std::getenv("PS2X_AUDIO_ASYNC");
+        return !setting || setting[0] != '0';
+    }
+
+    uint64_t elapsedToIopCycles(std::chrono::nanoseconds elapsed) noexcept
+    {
+        constexpr uint64_t kIopClockHz = 36864000ull;
+        constexpr uint64_t kNsPerSecond = 1000000000ull;
+        if (elapsed.count() <= 0)
+            return 0u;
+        const uint64_t totalNs = static_cast<uint64_t>(elapsed.count());
+        const uint64_t seconds = totalNs / kNsPerSecond;
+        const uint64_t remNs = totalNs % kNsPerSecond;
+        return seconds * kIopClockHz + (remNs * kIopClockHz) / kNsPerSecond;
+    }
+}
+
+void PS2Runtime::startAsyncIopThread()
+{
+    stopAsyncIopThread();
+    m_asyncIopStop.store(false, std::memory_order_release);
+    if (m_eeScheduler)
+    {
+        m_eeScheduler->setAsyncIopMode(true);
+    }
+
+    m_asyncIopThread = std::thread([this]()
+    {
+        ThreadNaming::SetCurrentThreadName("IopAudioThread");
+        constexpr uint64_t kIopClockHz = 36864000ull;
+        constexpr uint64_t kIopSliceCycles = 256ull * 768ull; // ~5.33 ms = 1 AutoDMA block
+        constexpr uint64_t kMaxCatchupCycles = kIopClockHz / 25ull; // 40 ms cap
+        constexpr auto kWakeInterval = std::chrono::milliseconds(2);
+
+        uint64_t anchorCycles = iopCycles();
+        uint64_t prevCycles = anchorCycles;
+        auto anchorTime = std::chrono::steady_clock::now();
+
+        while (!m_asyncIopStop.load(std::memory_order_acquire))
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const uint64_t targetCycles = anchorCycles + elapsedToIopCycles(now - anchorTime);
+            bool moreWork = false;
+            {
+                auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
+                const uint64_t current = m_iopSubsystem->cycles();
+                if (current < prevCycles)
+                {
+                    anchorCycles = current;
+                    prevCycles = current;
+                    anchorTime = now;
+                }
+                else if (targetCycles > current)
+                {
+                    uint64_t lag = targetCycles - current;
+                    if (lag > kMaxCatchupCycles)
+                    {
+                        anchorCycles = current;
+                        anchorTime = now;
+                        lag = kMaxCatchupCycles;
+                    }
+                    const uint64_t step = std::min(lag, kIopSliceCycles);
+                    m_iopSubsystem->runEeCycles(step * 8ull);
+                    prevCycles = m_iopSubsystem->cycles();
+                    moreWork = (lag > step);
+                }
+                else
+                {
+                    prevCycles = current;
+                }
+            }
+            if (moreWork)
+            {
+                std::this_thread::yield();
+                continue;
+            }
+            std::unique_lock<std::mutex> waitLock(m_asyncIopMutex);
+            m_asyncIopCv.wait_for(waitLock, kWakeInterval, [this]()
+                                  { return m_asyncIopStop.load(std::memory_order_acquire); });
+        }
+    });
+}
+
+void PS2Runtime::stopAsyncIopThread() noexcept
+{
+    m_asyncIopStop.store(true, std::memory_order_release);
+    m_asyncIopCv.notify_all();
+    if (m_asyncIopThread.joinable())
+    {
+        m_asyncIopThread.join();
+    }
+    if (m_eeScheduler)
+    {
+        m_eeScheduler->setAsyncIopMode(false);
     }
 }
 
@@ -2659,6 +2783,12 @@ void PS2Runtime::run()
         m_gs.setRasterBackend(std::move(chosenBackend));
     }
 
+    if (isAsyncIopAudioEnabled())
+    {
+        startAsyncIopThread();
+        std::cout << "[audio] Async real-time IOP/SPU2 thread enabled (PS2X_AUDIO_ASYNC=0 to disable)" << std::endl;
+    }
+
     std::thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
@@ -2754,6 +2884,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    stopAsyncIopThread();
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)
     {

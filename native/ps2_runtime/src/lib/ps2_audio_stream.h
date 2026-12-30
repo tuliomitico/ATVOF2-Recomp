@@ -56,6 +56,7 @@ private:
     std::atomic<size_t> m_readIndex{0};
     std::atomic<size_t> m_writeIndex{0};
     bool m_starving = true;
+    bool m_fadeInPending = false;
     std::atomic<uint64_t> m_underruns{0};
     std::atomic<uint64_t> m_latencyDroppedFrames{0};
 

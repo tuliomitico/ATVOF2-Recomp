@@ -221,6 +221,7 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
     if (m_starving)
     {
         m_starving = false;
+        m_fadeInPending = true;
         m_lastWriteSnapshot = write;
         m_poppedSinceRateUpdate = 0u;
         m_olaTailValid = false;
@@ -278,6 +279,17 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
         }
         if (produced > 0u)
         {
+            if (m_fadeInPending)
+            {
+                const size_t fadeLen = std::min<size_t>(produced, 64u);
+                for (size_t i = 0; i < fadeLen; ++i)
+                {
+                    const float g = static_cast<float>(i + 1u) / static_cast<float>(fadeLen);
+                    out[i * 2u] = static_cast<int16_t>(std::lrint(static_cast<float>(out[i * 2u]) * g));
+                    out[i * 2u + 1u] = static_cast<int16_t>(std::lrint(static_cast<float>(out[i * 2u + 1u]) * g));
+                }
+                m_fadeInPending = false;
+            }
             m_lastOutL = out[(produced - 1u) * 2u];
             m_lastOutR = out[(produced - 1u) * 2u + 1u];
         }

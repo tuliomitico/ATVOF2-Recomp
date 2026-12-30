@@ -32,6 +32,8 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_pad.h"
 #include "runtime/ps2_rom_device.h"
+#include <condition_variable>
+#include <thread>
 #include "runtime/ps2_vfs.h"
 #include "ps2x/iop/iop_types.h"
 
@@ -300,6 +302,10 @@ public:
     [[nodiscard]] bool stopIopModule(int32_t moduleId, int32_t *result = nullptr);
     [[nodiscard]] int32_t findIopModuleByAddress(uint32_t iopAddress) const noexcept;
     [[nodiscard]] ps2x::iop::DebugSnapshot iopDebugSnapshot() const;
+    void resetIop();
+    [[nodiscard]] uint64_t iopCycles() const noexcept;
+    void startAsyncIopThread();
+    void stopAsyncIopThread() noexcept;
     uint32_t allocateIopMemory(uint32_t size, uint32_t alignment = 16u);
     bool freeIopMemory(uint32_t address);
     bool readIopMemory(uint32_t address, void *destination, size_t size) const;
@@ -490,7 +496,6 @@ private:
     [[nodiscard]] ps2x::iop::RpcResult handleIopRpc(uint8_t *rdram, R5900Context *ctx, ps2x::iop::RpcRequest request);
     void notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer);
     void advanceIopEeCycles(uint64_t eeCycles) noexcept;
-    void resetIop();
 
     friend class PS2IopTransport;
     friend class EeScheduler;
@@ -524,6 +529,11 @@ private:
     bool m_guestHeapConfigured = false;
     uint32_t m_asyncCallbackStackFloor = 0x01F00000u;
     uint32_t m_asyncCallbackStackTop = PS2_RAM_SIZE;
+
+    std::thread m_asyncIopThread;
+    std::atomic<bool> m_asyncIopStop{false};
+    std::mutex m_asyncIopMutex;
+    std::condition_variable m_asyncIopCv;
 
     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};
     std::atomic<uint32_t> m_missingFunctionReports{0};
