@@ -62,6 +62,20 @@ The former pre-vendoring runtime overrides are now integrated directly into
   Returns `KE_EVF_ILPAT` (`-423`) without blocking when
   `WaitEventFlag`/`PollEventFlag` is called with `bits == 0`, and resolves real
   ISO9660 or `IopCdvd` virtual-ISO LBNs directly in `registerCdFile()`.
+- **Async real-time IOP/SPU2 audio and WSOLA safety net
+  (`native/ps2_runtime/src/lib/ps2_runtime.cpp`, `ps2_iop_host.{h,cpp}`,
+  `ps2_audio_stream.{h,cpp}`, `EeScheduler.cpp`, `Stubs/SIF.cpp`)**:
+  `PS2Runtime::run()` launches a dedicated `IopAudioThread` by default
+  (`PS2X_AUDIO_ASYNC=0` falls back to EE-coupled stepping), pacing
+  `IopSubsystem` at 36.864 MHz real time in 256-frame (~5.33 ms) slices with a
+  40 ms catch-up cap and `IopSubsystem::cycles()` accounting so BGM and SFX
+  stay at 48 kHz normal speed during EE or GS framerate drops. A single
+  `std::recursive_mutex` in `PS2IopHostAdapter` guards all EE-to-IOP calls, and
+  `dispatchSifCommand()` posts off-thread SIF callbacks through
+  `EeScheduler::postInvocation()`. `Spu2FrameRing` locks to `1.0x` bit-exact
+  output at 48 kHz and keeps pitch-preserving WSOLA plus a 64-frame linear
+  underrun fade-in as a fallback (for example, during `.PSS` movies whose audio
+  is demuxed on the EE or when `PS2X_AUDIO_ASYNC=0`).
 - **Fast VU1 interpreter and JIT
   (`native/ps2_runtime/src/lib/vu/vu1_fast.cpp`, `vu1_jit.cpp`)**:
   Integrated into `PS2Runtime` as the default VU1 backend (`PS2X_VU1_FAST=0`

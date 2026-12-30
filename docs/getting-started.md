@@ -105,6 +105,9 @@ behavior with environment variables:
   count and prints CPU rasterizer flush statistics.
 - `PS2X_VU1_FAST=0`: Falls back from `FastVU1Interpreter`/`VU1BlockJit` to the
   reference `VU1Interpreter`.
+- `PS2X_AUDIO_ASYNC=0`: Disables the decoupled real-time `IopAudioThread` and
+  couples IOP/SPU2 audio advancement back to EE cycles (enabled by default so
+  music and SFX stay at 48 kHz during framerate drops).
 - `PS2X_PERF_LOG=1`: Prints periodic 5-second `[vkgs]` / `[glgs]`, VU1, and
   frame performance stats.
 - `PS2X_GL_DEBUG=1`: Enables `GL_KHR_debug` messages from `GSOpenGLBackend`.

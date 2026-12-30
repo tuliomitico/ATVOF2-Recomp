@@ -120,7 +120,7 @@ inlined ops and `ACC` caching, MAC-only JIT and `FMAND` parity, inline
 `MAX`/`MINI`/`ABS` edge cases, and long microprogram loops exceeding the former
 `65536`-cycle budget.
 
-`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs 15 regression
+`atv2_runtime_tests` (`native/runtime_fixture.cpp`) runs 17 regression
 tests against `ps2_runtime` and `ps2_iop`: recursive `dispatchGuestBranch()`
 checkpoint yield unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software
 `double` libm stub ABI (`$a0` -> `$v0`), GS Local-to-Host reverse VIF1 DMA
@@ -129,9 +129,10 @@ checkpoint yield unwinding, R5900 `ps2_cvt_w_s()` saturation, R5900 software
 `FCR` reads and flags, IOP `WaitEventFlag(bits=0)` returning `-423`
 (`KE_EVF_ILPAT`), GS `TEST.ZTE=0` disabling depth testing, shared EE/IOP CD LBN
 resolution against the virtual ISO, synchronous MPEG audio backpressure with
-`0xB9` Program End EOF, SPU2 frame-ring WSOLA pitch handling, and GPU-vs-CPU
-conformance (`run_gs_gpu_conformance()`) for both `GSVulkanBackend` and
-`GSOpenGLBackend` against `GSCpuBackend`.
+`0xB9` Program End EOF, SPU2 frame-ring WSOLA pitch handling and underrun
+fade-in recovery, decoupled async IOP thread advancement without EE ticks, and
+GPU-vs-CPU conformance (`run_gs_gpu_conformance()`) for both `GSVulkanBackend`
+and `GSOpenGLBackend` against `GSCpuBackend`.
 
 ## Python unit tests
 

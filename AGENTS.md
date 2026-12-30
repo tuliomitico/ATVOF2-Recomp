@@ -13,7 +13,7 @@ This file guides every AI coding agent (Claude Code, Codex, OpenCode, Antigravit
   ```bash
   poetry install --no-root
   ```
-- **Configure & build native targets and AOT tools** (defaults `CMAKE_BUILD_TYPE=Release`; requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU, plus `EGL`/`X11` for the optional OpenGL 4.2 GS fallback; network access is needed on first configure for CMake `FetchContent` deps `raylib`, `ELFIO`, `toml11`, `fmt`, `libdwarf`, `rabbitizer`):
+- **Configure & build native targets and AOT tools** (defaults `CMAKE_BUILD_TYPE=Release`; requires `cmake >= 3.24`, `ninja`, `glslc`, Vulkan, FFmpeg `libav*`/`libsw*`, OpenGL/GLX/GLU, plus `EGL`/`X11` for the optional OpenGL 4.3 Core GS fallback; network access is needed on first configure for CMake `FetchContent` deps `raylib`, `ELFIO`, `toml11`, `fmt`, `libdwarf`, `rabbitizer`):
   ```bash
   cmake -B build -G Ninja
   cmake --build build
@@ -108,14 +108,15 @@ cmake --build build
   - Dispatch Tables (Jump Tables / Static Polymorphism)
 
 - **Two runtime layers share `atv2_generated`**:
-  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with GPU GS backend fallback chain **Vulkan 1.3 `GSVulkanBackend` -> OpenGL 4.2 Core `GSOpenGLBackend` -> CPU `FastAsyncGSBackend`**, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, WSOLA SPU2 audio resampling, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
+  - `--play` (`native/game_main.cpp:run_play_mode()`): uses the vendored `native/ps2_runtime` (`PS2Runtime`, with GPU GS backend fallback chain **Vulkan 1.3 `GSVulkanBackend` -> OpenGL 4.3 Core `GSOpenGLBackend` -> CPU `FastAsyncGSBackend`**, `FastVU1Interpreter`/`VU1BlockJit`, `TEST.ZTE`, synchronous MPEG audio backpressure, decoupled real-time `IopAudioThread` with WSOLA SPU2 safety net, and shared EE/IOP LBN resolution) + `native/ps2_iop` (`ps2_iop`, including `WaitEventFlag` `bits==0` -> `-423`) + `raylib`, with only the ATV2-specific `atv2_play_malloc_hle` headroom guard installed _after_ `runtime.loadELF()` (because `loadELF()` calls `configureIoPathsFromElf()` and resets I/O paths).
   - `--verify` & `atv2_subsystem_tests`: run on isolated deterministic `atv2_subsystems` (`native/{hle,gpu,audio}`, `r5900_isa_ops`, `enhancement_hooks`) + `R5900Interpreter`.
   - `atv2_vu1_tests` and `atv2_runtime_tests` link `native/test_function_table.cpp` instead of `atv2_generated`, so they build and test `ps2_runtime` (including Vulkan/OpenGL GPU-vs-CPU GS conformance, VU1 JIT, IOP, ABI, and DMA contracts) without lifted sources.
 
 - **Runtime env toggles**:
-  - `PS2X_GS_BACKEND=vulkan|opengl|gl|cpu`: selects GS rasterizer (default tries Vulkan 1.3 -> OpenGL 4.2 -> CPU; `opengl`/`gl` skips Vulkan; `cpu` forces `FastAsyncGSBackend`).
+  - `PS2X_GS_BACKEND=vulkan|opengl|gl|cpu`: selects GS rasterizer (default tries Vulkan 1.3 -> OpenGL 4.3 Core -> CPU; `opengl`/`gl` skips Vulkan; `cpu` forces `FastAsyncGSBackend`).
   - `PS2X_GS_ASYNC=0`: runs CPU `FastAsyncGSBackend` synchronously (default async); `PS2X_GS_THREADS=<N>` / `PS2X_GS_STATS=1` tune/log CPU GS workers.
   - `PS2X_VU1_FAST=0`: falls back from `FastVU1Interpreter`/`VU1BlockJit` to reference `VU1Interpreter`.
+  - `PS2X_AUDIO_ASYNC=0`: disables the decoupled real-time `IopAudioThread` and couples IOP/SPU2 audio back to EE cycles (default async).
   - `PS2X_PERF_LOG=1`: logs periodic `[vkgs]`/`[glgs]`/VU1/runtime perf metrics; `PS2X_AUDIO_CAPTURE=<path>` dumps SPU2 audio; `PS2X_TRACE_CALLS=1` traces calls.
 
 - **Build quirks (`native/CMakeLists.txt` & `native/ps2_runtime/CMakeLists.txt`)**:
