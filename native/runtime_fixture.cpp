@@ -1,4 +1,5 @@
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 
 #include "emulator/core/iop_kernel.h"
 #include "emulator/core/iop_memory.h"
@@ -1251,6 +1253,50 @@ void test_spu2_frame_ring_wsola_half_and_full_speed() {
   run_rate_test(256u, 512u, "30fps_24kHz");
 }
 
+void test_spu2_frame_ring_wsola_underrun_fade_in() {
+  constexpr size_t kRate = 48000u;
+  constexpr size_t kCap = kRate / 4u;
+  constexpr size_t kPre = kRate / 25u;
+  constexpr size_t kTarget = kRate / 10u;
+  constexpr size_t kMaxLat = kRate / 5u;
+
+  Spu2FrameRing ring(kCap, kPre, kMaxLat, kTarget);
+  std::vector<int16_t> loud(kPre * 2u, 20000);
+  ring.push(loud.data(), kPre);
+
+  std::vector<int16_t> out(512u * 2u, 0);
+  const size_t firstPop = ring.pop(out.data(), 512u);
+  expect_true(firstPop == 512u, "fade-in test initial pop should fill buffer");
+  expect_true(std::abs(out[0]) < 1000,
+              "fade-in should attenuate first sample after prebuffer");
+  expect_true(std::abs(out[127 * 2u]) >= 19000,
+              "fade-in should reach full amplitude after 64 frames");
+}
+
+void test_async_iop_thread_advances_without_ee() {
+  PS2Runtime runtime;
+  runtime.resetIop();
+  const uint64_t before = runtime.iopCycles();
+
+  runtime.startAsyncIopThread();
+  expect_true(runtime.eeScheduler().asyncIopMode(),
+              "async IOP mode should be active while thread runs");
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  const uint64_t after = runtime.iopCycles();
+
+  // Verify concurrent IOP reads/queries remain safe while worker advances.
+  const auto snap = runtime.iopDebugSnapshot();
+  expect_true(snap.emulatorCycles >= after,
+              "debug snapshot cycles should be monotonic");
+
+  runtime.stopAsyncIopThread();
+  expect_true(!runtime.eeScheduler().asyncIopMode(),
+              "async IOP mode should clear on stop");
+  expect_true(after > before + 368640ull,
+              "async IOP thread should advance >10ms of IOP cycles without EE");
+}
+
 }  // namespace
 
 int main() {
@@ -1267,6 +1313,8 @@ int main() {
   test_shared_cd_lbn_matches_virtual_iso();
   test_mpeg_sync_audio_backpressure_and_eof();
   test_spu2_frame_ring_wsola_half_and_full_speed();
+  test_spu2_frame_ring_wsola_underrun_fade_in();
+  test_async_iop_thread_advances_without_ee();
 #if defined(PS2X_HAS_VULKAN_GS) && PS2X_HAS_VULKAN_GS
   test_gs_vulkan_conformance();
 #endif
